@@ -1,0 +1,2485 @@
+# This file is copied verbatim into generated apps. Keep it independent of metaUI.
+
+# Model specifications ---------------------------------------------------------
+# metaui_model() describes one model for the app; rows combine with dplyr::bind_rows().
+# Its fit and extraction code is captured unevaluated and stored as R text (canonical, or the
+# author's own text when it carries comments), which the engine below evaluates for each
+# selection and models.R shows again as code. Presets are expanded, so models.R shows every field.
+
+# Canonical text of captured code: one line when it fits, otherwise one argument per line
+# (and one statement per line in braces). Parsing the text gives the same code, and
+# formatting that again gives the same text.
+metaUI_format_code <- function(expr, width = 72L) {
+  expr <- rlang::zap_srcref(expr)
+  indent <- function(x) gsub("(^|\n)", "\\1  ", x)
+  infix <- c("+", "-", "*", "/", "^", "|", "||", "&", "&&", "==", "!=", "<", ">", "<=", ">=")
+  fmt <- function(e, width) {
+    text <- deparse(e, width.cutoff = 500L)
+    if (length(text) == 1L && nchar(text) <= width) return(text)
+    f <- if (is.call(e)) e[[1]]
+    head <- if (is.name(f)) as.character(f) else ""
+    args <- if (is.call(e)) as.list(e)[-1]
+    empty <- vapply(seq_along(args), function(i) is.name(args[[i]]) && !nzchar(as.character(args[[i]])), logical(1))
+    if (!is.call(e) || any(empty)) return(paste(deparse(e, width.cutoff = max(40L, width)), collapse = "\n"))
+    if (head == "{") return(paste(c("{", vapply(args, function(x) indent(fmt(x, width - 2L)), ""), "}"), collapse = "\n"))
+    if (length(args) == 2L && head %in% c("<-", "=") && is.name(args[[1]]))
+      return(paste(deparse(args[[1]]), head, fmt(args[[2]], width)))
+    if (length(args) == 2L && (head %in% infix || grepl("^%.*%$", head)))
+      return(paste0(fmt(args[[1]], width), " ", head, "\n", indent(fmt(args[[2]], width - 2L))))
+    if (length(args) && ((grepl("^[A-Za-z.][A-Za-z0-9._]*$", head) && !head %in% c("if", "for", "while", "repeat", "function")) ||
+        (is.call(f) && as.character(f[[1]]) %in% c("::", ":::")))) {
+      tags <- if (is.null(names(args))) rep("", length(args)) else names(args)
+      tags <- ifelse(!nzchar(tags), "", paste0(ifelse(make.names(tags) == tags, tags, paste0("`", tags, "`")), " = "))
+      values <- vapply(args, function(x) fmt(x, width - 2L), "")
+      return(paste0(deparse(f), "(\n", indent(paste0(tags, values, collapse = ",\n")), "\n)"))
+    }
+    paste(deparse(e, width.cutoff = max(40L, width)), collapse = "\n")
+  }
+  same <- function(text) {
+    parsed <- tryCatch(parse(text = text, keep.source = FALSE), error = function(e) NULL)
+    length(parsed) == 1L && identical(deparse(parsed[[1]]), deparse(expr))
+  }
+  out <- fmt(expr, width)
+  if (!same(out)) out <- paste(deparse(expr, width.cutoff = 60L), collapse = "\n")
+  if (!same(out)) stop("This code cannot be written back as R code: ", out,
+    ". Insert only numbers, strings or vectors into it with !!.", call. = FALSE)
+  out
+}
+
+# The author's own text of captured code when it carries comments, so that models.R keeps them.
+# R keeps that text when the calling script is sourced in an interactive session (and for braced
+# blocks typed at the console); `refs` are the srcrefs of the calls being evaluated. The text is
+# used only if it parses back to exactly the captured code, which excludes code with !! values.
+# Lines after the first lose the indentation of the line on which the code starts. NULL otherwise.
+metaUI_fit_source <- function(expr, refs) {
+  old <- options(keep.parse.data = TRUE)  # sys.source() turns it off
+  on.exit(options(old))
+  span <- function(lines, l1, c1, l2, c2) {
+    text <- lines[l1:l2]
+    text[length(text)] <- substr(text[length(text)], 1L, c2)
+    text[1] <- substring(text[1], c1)
+    indent <- sub("^([ \t]*).*$", "\\1", lines[l1])
+    rest <- text[-1]
+    rest <- ifelse(startsWith(rest, indent), substring(rest, nchar(indent) + 1L), sub("^[ \t]+", "", rest))
+    paste(c(text[1], rest), collapse = "\n")
+  }
+  lines_of <- function(srcfile, first, last) as.character(srcref(srcfile, c(first, 1L, last, 1e6L)))
+  candidates <- list()
+  braces <- attr(expr, "srcref")
+  whole <- attr(expr, "wholeSrcref")
+  if (length(braces) && !is.null(whole)) {
+    lines <- lines_of(attr(braces[[1]], "srcfile"), 1L, whole[3])
+    candidates <- list(function() span(lines, braces[[1]][1], braces[[1]][5], whole[3], whole[6]))
+  }
+  candidates <- c(candidates, lapply(refs, function(ref) function() {
+    lines <- lines_of(attr(ref, "srcfile"), ref[1], ref[3])
+    data <- utils::getParseData(parse(text = lines, keep.source = TRUE))
+    data <- data[data$token != "COMMENT", ]
+    data <- data[order(data$line1, data$col1), ]
+    out <- character()
+    for (i in which(data$token == "SYMBOL_SUB" & data$text == "fit")) {
+      sibling <- data[data$parent == data$parent[i] & (data$line1 > data$line1[i] |
+        (data$line1 == data$line1[i] & data$col1 > data$col1[i])), ]
+      if (nrow(sibling) >= 2L && sibling$token[1] == "EQ_SUB")
+        out <- c(out, span(lines, sibling$line1[2], sibling$col1[2], sibling$line2[2], sibling$col2[2]))
+    }
+    out
+  }))
+  target <- rlang::zap_srcref(expr)
+  for (candidate in candidates) {
+    for (text in tryCatch(candidate(), error = function(e) character())) {
+      if (!grepl("#", text, fixed = TRUE)) next
+      parsed <- tryCatch(parse(text = text, keep.source = TRUE), error = function(e) NULL)
+      if (length(parsed) == 1L && identical(rlang::zap_srcref(parsed[[1]]), target) &&
+          "COMMENT" %in% utils::getParseData(parsed)$token) return(text)
+    }
+  }
+  NULL
+}
+
+# Extraction presets for intercept-only fits: the estimate, 95% interval, count and 90% interval
+# (for the equivalence assessment) as read from the fitted object `mod`. robumeta's k counts effects.
+metaUI_extract_presets <- list(
+  rma = alist(es = mod$b, LCL = mod$ci.lb, UCL = mod$ci.ub, k = mod$k,
+    LCL90 = predict(mod, level = 90)$ci.lb, UCL90 = predict(mod, level = 90)$ci.ub),
+  robu = alist(es = as.numeric(mod$reg_table$b.r), LCL = mod$reg_table$CI.L, UCL = mod$reg_table$CI.U, k = sum(mod$k),
+    LCL90 = mod$reg_table$b.r - qt(0.95, mod$reg_table$dfs) * mod$reg_table$SE,
+    UCL90 = mod$reg_table$b.r + qt(0.95, mod$reg_table$dfs) * mod$reg_table$SE)
+)
+
+#' Define a model for the app
+#'
+#' Describes one model that a generated app fits to each selection: how to fit it and how to
+#' read its estimate, 95% interval, count and 90% interval. Combine models with
+#' [dplyr::bind_rows()], for example with [metaui_default_models()], and pass them to
+#' [generate_shiny()]. The generated app's `models.R` lists its models as `metaui_model()`
+#' calls with every extraction field written out, which authors can edit; the function is copied into the app, so the app and its
+#' exported R and Quarto scripts run without metaUI.
+#'
+#' @param name The model's name, shown in the app. Names must be unique.
+#' @param fit R code (not a string) that fits the model to `df`, the visitor's current
+#'   selection. Mapped columns carry the `metaUI__` prefix: `metaUI__effect_size`,
+#'   `metaUI__variance`, `metaUI__se`, `metaUI__study_id` and `metaUI__effect_id`. The code may be
+#'   a braced block whose last value is the fitted model. It is not evaluated here: names such
+#'   as `correlation_dependent` (set in the app's `labels_and_options.R`) and helper functions
+#'   defined in the app's `models.R` are found when the app fits the model. To insert a value
+#'   from your own session, write `!!value`, for example `rho = !!my_rho`. Comments in the
+#'   code are kept in the app's `models.R` when R kept the script's source (see
+#'   `vignette("customise_models")`).
+#' @param extract `"rma"` or `"robu"` reads all six values as for an intercept-only
+#'   `metafor` model (`mod$b`, `mod$ci.lb`, `mod$ci.ub`, `mod$k` and the 90% interval from
+#'   `predict(mod, level = 90)`) or an intercept-only `robumeta::robu()` model (from
+#'   `mod$reg_table`; `k` is `sum(mod$k)`, the number of effects). `NULL` (the default) means
+#'   that `es`, `LCL`, `UCL` and `k` are given explicitly. A model with moderators fails rather
+#'   than report its first coefficient.
+#' @param es,LCL,UCL,k R code that reads the estimate, the lower and upper limits of the 95%
+#'   interval, and the count from the fitted model `mod` (and `df`). With `extract`, any of them
+#'   replaces the preset's expression, for example `k = mod$k - mod$k0` for trim-and-fill.
+#'   `LCL = NA, UCL = NA` declares a model without an interval.
+#' @param LCL90,UCL90 R code for the 90% interval, used only by the equivalence assessment.
+#'   Give both or neither. Without them, and with `LCL90 = NA, UCL90 = NA` after a preset, the
+#'   model is not assessed for equivalence.
+#' @param aggregated `TRUE` fits the model to one row per study (combined as set by
+#'   `options$aggregation_method` in [generate_shiny()]); `FALSE` (the default) to every effect.
+#' @param interval_type What the interval is and what it covers, such as
+#'   `"95% CI (cluster-robust)"`. The app shows it as written; without it, the app says that the
+#'   interval's type and coverage are unknown.
+#' @param description Optional sentence that the app's Methods section shows for the model.
+#' @return A one-row model table (class `metaui_models`) to combine with other models.
+#' @export
+#' @examples
+#' che_cr2 <- metaui_model("CHE Multilevel Model + CR2",
+#'   fit = metafor::robust(metafor::rma.mv(yi = metaUI__effect_size,
+#'       V = metafor::vcalc(vi = metaUI__variance, cluster = metaUI__study_id,
+#'                          obs = metaUI__effect_id, rho = correlation_dependent, data = df),
+#'       random = ~ 1 | metaUI__study_id / metaUI__effect_id,
+#'       test = "t", dfs = "contain", data = df, method = "REML"),
+#'     cluster = df$metaUI__study_id, clubSandwich = TRUE),
+#'   extract = "rma", interval_type = "95% CI (CR2 cluster-robust)")
+#' models <- dplyr::bind_rows(che_cr2, metaui_default_models())
+#' models$name
+metaui_model <- function(name, fit, extract = NULL, es, LCL, UCL, k, LCL90, UCL90,
+                         aggregated = FALSE, interval_type = NA, description = NA) {
+  text <- function(x) is.character(x) && length(x) == 1L && !is.na(x) && nzchar(trimws(x))
+  if (!text(name)) stop("name must be a nonempty string.", call. = FALSE)
+  where <- paste0(" in metaui_model(\"", name, "\")")
+  if (missing(fit)) stop("fit is missing", where, ": give the code that fits the model to `df`.", call. = FALSE)
+  given <- list(fit = rlang::enexpr(fit),
+    es = if (!missing(es)) rlang::enexpr(es), LCL = if (!missing(LCL)) rlang::enexpr(LCL),
+    UCL = if (!missing(UCL)) rlang::enexpr(UCL), k = if (!missing(k)) rlang::enexpr(k),
+    LCL90 = if (!missing(LCL90)) rlang::enexpr(LCL90), UCL90 = if (!missing(UCL90)) rlang::enexpr(UCL90))
+  given <- given[!vapply(given, is.null, logical(1))]
+  for (field in names(given)) {
+    x <- given[[field]]
+    # Any NA constant (NA, NA_real_, ...) marks a missing interval.
+    if (is.atomic(x) && length(x) == 1L && is.na(x)) { given[field] <- list(NA); next }
+    if (is.character(x)) stop(field, " must be R code, not a string", where, ". Write it without quotes, as in ",
+      field, " = ", substr(x, 1L, 60L), if (nchar(x) > 60L) "...", call. = FALSE)
+    if (!is.language(x) && !(is.numeric(x) && length(x) == 1L))
+      stop(field, " must be R code", where, ".", call. = FALSE)
+  }
+  if (!is.language(given$fit)) stop("fit must be R code that fits the model to `df`", where, ".", call. = FALSE)
+  if (!is.null(extract) && (!is.character(extract) || length(extract) != 1L || !extract %in% names(metaUI_extract_presets)))
+    stop("extract must be NULL, \"rma\" or \"robu\"", where, ".", call. = FALSE)
+  spec <- if (is.null(extract)) list() else metaUI_extract_presets[[extract]]
+  spec[setdiff(names(given), "fit")] <- given[setdiff(names(given), "fit")]
+  absent <- setdiff(c("es", "LCL", "UCL", "k"), names(spec))
+  if (length(absent)) stop("Give ", paste(absent, collapse = ", "), where,
+    ", or start from extract = \"rma\" or \"robu\" (intercept-only metafor or robumeta models).", call. = FALSE)
+  if (xor("LCL90" %in% names(spec), "UCL90" %in% names(spec)))
+    stop("Give LCL90 and UCL90 together", where, ", or neither to leave the model out of the equivalence assessment.", call. = FALSE)
+  if (identical(spec$es, NA) || identical(spec$k, NA)) stop("es and k cannot be NA", where, "; only intervals can be missing.", call. = FALSE)
+  if (xor(identical(spec$LCL, NA), identical(spec$UCL, NA)) || xor(identical(spec$LCL90, NA), identical(spec$UCL90, NA)))
+    stop("An interval is missing only when both of its limits are NA", where, ".", call. = FALSE)
+  if (!is.logical(aggregated) || length(aggregated) != 1L || is.na(aggregated)) stop("aggregated must be TRUE or FALSE", where, ".", call. = FALSE)
+  for (label in list(list("interval_type", interval_type), list("description", description)))
+    if (!(length(label[[2]]) == 1L && is.na(label[[2]])) && !text(label[[2]]))
+      stop(label[[1]], " must be a nonempty string or NA", where, ".", call. = FALSE)
+  code <- function(field) if (is.null(spec[[field]]) || identical(spec[[field]], NA)) NA_character_ else metaUI_format_code(spec[[field]])
+  refs <- Filter(Negate(is.null), lapply(rev(sys.calls()), attr, "srcref"))
+  fit_code <- metaUI_fit_source(given$fit, refs)
+  if (is.null(fit_code)) fit_code <- metaUI_format_code(given$fit)
+  out <- tibble::tibble(name = name, aggregated = aggregated, code = fit_code,
+    es = code("es"), LCL = code("LCL"), UCL = code("UCL"), k = code("k"), LCL90 = code("LCL90"), UCL90 = code("UCL90"),
+    interval_type = as.character(interval_type), description = as.character(description))
+  class(out) <- c("metaui_models", class(out))
+  out
+}
+
+# Code of the default estimators. Renamed models are recognised by this exact code
+# (ignoring whitespace), so their input checks and sign handling still apply.
+metaUI_code_multilevel <- metaUI_format_code(quote(metaUI_multilevel_fit(df)))
+metaUI_code_rve <- metaUI_format_code(quote(metaUI_rve_fit(df)))
+# With one effect per study the default is the standard random-effects model instead of the two above.
+metaUI_code_random <- metaUI_format_code(quote(metaUI_univariate(df$metaUI__effect_size, df$metaUI__se, method = "REML")))
+# Effect-level fits that summarise all selected effects: forest summaries, heterogeneity, moderation reference.
+metaUI_summary_codes <- c(metaUI_code_multilevel, metaUI_code_rve, metaUI_code_random)
+
+metaUI_default_code <- vapply(list(
+  "Trim-and-fill" = quote(metaUI_trimfill(df)),
+  "P-uniform star" = quote(puniform::puni_star(yi = df$metaUI__effect_size, vi = df$metaUI__variance,
+    alpha = .05, side = "right", method = "ML", boot = FALSE)),
+  "Hedges-Vevea Selection Model" = quote(weightr::weightfunct(df$metaUI__effect_size, df$metaUI__variance,
+    steps = c(0.025, 1), fe = FALSE)),
+  "P-Curve (first value)" = quote(metaUI_pcurve_fit(df, "first")),
+  "P-Curve (last value)" = quote(metaUI_pcurve_fit(df, "last")),
+  "Precision Effect Test" = quote(lm(metaUI__effect_size ~ sqrt(metaUI__variance), data = df, weights = 1 / metaUI__variance)),
+  "Precision Effect Estimate using Standard Error" = quote(lm(metaUI__effect_size ~ metaUI__variance, data = df, weights = 1 / metaUI__variance))
+), metaUI_format_code, character(1))
+
+# ML/REML with unmodified Hartung-Knapp intervals (no ad hoc correction).
+# Retries once with damped Fisher scoring if default control fails to converge.
+metaUI_univariate <- function(y, se, method = "ML", control = list()) {
+  test <- if (sum(!is.na(y) & !is.na(se)) == 1L) "z" else "knha"
+  fit <- tryCatch(metafor::rma.uni(yi = y, sei = se, method = method, test = test, control = control),
+    error = function(e) if (!length(control) && grepl("did not converge", conditionMessage(e), fixed = TRUE))
+      metafor::rma.uni(yi = y, sei = se, method = method, test = test, control = list(stepadj = .5, maxiter = 1000)) else stop(e))
+  if (fit$k == 1L) fit$tau2 <- NA_real_
+  fit
+}
+
+# Egger's multiplicative-dispersion regression, matching meta's k.min = 3.
+metaUI_egger <- function(y, se) {
+  keep <- !is.na(y) & !is.na(se)
+  if (any(!keep)) warning(sum(!keep), " observation(s) dropped due to missing values")
+  y <- y[keep]; se <- se[keep]
+  if (length(y) < 3L) return(list(k = length(y), k.min = 3))
+  if (length(unique(se)) == 1L)
+    stop("Test for small-study effects not feasible as all studies have the same precision.", call. = FALSE)
+  base <- suppressWarnings(metafor::rma.uni(y, sei = se, method = "DL", test = "t"))
+  fit <- suppressWarnings(metafor::regtest(base, model = "lm", ret.fit = TRUE))
+  stats <- suppressWarnings(summary(fit$fit))
+  list(estimate = c(bias = unname(stats::coef(fit$fit)[2]), se.bias = stats$coefficients[2, 2]),
+       tau = stats$sigma, statistic = fit$zval, p.value = fit$pval)
+}
+
+# Summary-centred normal pseudo-CI; grey p < .05 contours centred on zero.
+# The two centres deliberately differ, as in meta::funnel.meta.
+metaUI_funnel_ticks <- function(se) {
+  upper <- max(se[is.finite(se)], 0)
+  ticks <- pretty(c(0, upper), n = 5)
+  ticks[ticks >= 0 & ticks <= upper]
+}
+
+# The first spot whose text box holds no obstacle; failing that, the spot with the fewest.
+metaUI_label_spot <- function(spots, width, height, obstacles, pad = 0) {
+  inside <- vapply(seq_len(nrow(spots)), function(i) {
+    left <- spots$x[i] - spots$hjust[i] * width
+    sum(obstacles$x >= left - pad & obstacles$x <= left + width + pad & abs(obstacles$y - spots$y[i]) <= height / 2)
+  }, numeric(1))
+  spots[which.min(inside), , drop = FALSE]
+}
+
+# How each fitting scale is shown to visitors. Correlations are fitted as Fisher z and shown as r;
+# odds and risk ratios are fitted as logs and shown as ratios, with no effect at 1. Slopes,
+# variances and test statistics have no equivalent on the shown scale and stay on the fitting
+# scale, named by `fit` (HTML) where it differs from the shown one.
+metaUI_scale <- function(type) {
+  type <- as.character(type[1])
+  switch(type,
+    ZCOR = list(type = type, fit = "Fisher <i>z</i>", back = tanh, null = 0, ratio = FALSE),
+    OR = list(type = type, fit = "log odds ratio", back = exp, null = 1, ratio = TRUE, name = "odds ratio"),
+    RR = list(type = type, fit = "log risk ratio", back = exp, null = 1, ratio = TRUE, name = "risk ratio"),
+    list(type = type, fit = "", back = identity, null = 0, ratio = FALSE))
+}
+metaUI_show <- function(x, df) metaUI_scale(df$metaUI__es_type[1])$back(x)
+
+# Correlations are fitted as Fisher's z (es_type "ZCOR") unless the authors chose the r scale ("COR"):
+# supplied r and its variance, to the fitting scale.
+metaUI_r_to_fit <- function(y, v, fitting) if (identical(fitting, "ZCOR")) list(y = atanh(y), v = v / (1 - y^2)^2) else list(y = y, v = v)
+
+# Publication-bias methods assume standard errors that do not depend on the effect, which r-scale
+# variances do. Correlations fitted on r (es_type "COR") go to Fisher's z for them, effect by effect and
+# before any averaging, as prepare_data() would convert them; correlations of -1 or 1 have no z and are left out.
+metaUI_bias_roles <- c("Trim-and-fill", "P-uniform star", "Hedges-Vevea Selection Model", "Precision Effect Test",
+  "Precision Effect Estimate using Standard Error", "P-Curve (first value)", "P-Curve (last value)")
+metaUI_bias_data <- function(df) {
+  if (!nrow(df) || !identical(as.character(df$metaUI__es_type[1]), "COR")) return(df)
+  keep <- abs(df$metaUI__effect_size) < 1
+  out <- df[keep, , drop = FALSE]
+  fit <- metaUI_r_to_fit(out$metaUI__effect_size, out$metaUI__variance, "ZCOR")
+  out$metaUI__effect_size <- fit$y; out$metaUI__variance <- fit$v; out$metaUI__se <- sqrt(fit$v)
+  out$metaUI__es_type <- rep("ZCOR", nrow(out))
+  out
+}
+# " (Fisher z)" or " (log odds ratio)" after a statistic that stays on the fitting scale; "" otherwise.
+metaUI_fit_suffix <- function(df) { fit <- metaUI_scale(df$metaUI__es_type[1])$fit; if (nzchar(fit)) paste0(" (", fit, ")") else "" }
+
+# Ticks for a ratio axis drawn on the log scale (limits are logs): evenly spaced ratios for a
+# narrow range, else the finest of 1-1.5-2-3-5-7, 1-2-5, 1-3 and 1 steps per decade that keeps n + 2 ticks at most.
+metaUI_ratio_ticks <- function(limits, n = 5) {
+  lo <- exp(limits[1]); hi <- exp(limits[2])
+  if (diff(limits) < log(4)) { ticks <- pretty(c(lo, hi), n); return(ticks[ticks > 0 & ticks >= lo & ticks <= hi]) }
+  powers <- 10^(floor(log10(lo)):ceiling(log10(hi)))
+  for (steps in list(c(1, 1.5, 2, 3, 5, 7), c(1, 2, 5), c(1, 3), 1)) {
+    ticks <- sort(unique(signif(as.vector(outer(steps, powers)), 6)))
+    ticks <- ticks[ticks >= lo & ticks <= hi]
+    if (length(ticks) <= n + 2L) break
+  }
+  ticks
+}
+metaUI_tick_labels <- function(x) metaUI_minus(format(x, trim = TRUE, drop0trailing = TRUE))
+
+# The equivalence region for a bound: symmetric around 0, or around 1 on the log scale for ratios.
+# For ratios, 0.8 and 1.25 name the same pair.
+metaUI_bounds <- function(bound, ratio = FALSE) if (ratio) sort(c(1 / bound, bound)) else c(-bound, bound)
+
+# Two decimals, or three where an interval is too narrow for two to show it.
+metaUI_digits <- function(lcl, ucl) {
+  width <- ucl - lcl
+  if (any(is.finite(width) & width < .05)) 3L else 2L
+}
+
+# width: the plot's width on screen in pixels, which sets how much of the axis a label covers.
+# back: draw on the fitting scale, where the limits are straight, with the axis labelled in r
+# (TRUE or "ZCOR") or as ratios ("OR", "RR").
+metaUI_funnel <- function(fit, xlab, colours = metaUI_plot_colours(), width = NULL, back = FALSE) {
+  scale <- metaUI_scale(if (isTRUE(back)) "ZCOR" else if (is.character(back)) back else "")
+  back <- !identical(scale$back, identity)
+  if (is.null(width)) width <- 700
+  # On phones every other tick, counted from zero, so that their labels keep apart.
+  thin <- function(ticks, range) {
+    if (width >= 560 || sum(ticks >= range[1] & ticks <= range[2]) <= 6L) return(ticks)
+    ticks[round(ticks / diff(ticks)[1]) %% 2 == 0]
+  }
+  centre <- as.numeric(fit$b)
+  se <- sqrt(fit$vi); yi <- as.numeric(fit$yi)
+  z <- stats::qnorm(.975)
+  ymax <- max(se) * 1.05; half <- z * ymax
+  limits <- range(yi, centre - half, centre + half, -half, half)
+  limits <- limits + c(-1, 1) * .04 * diff(limits)
+  region <- data.frame(x = c(limits[1], limits[1], -half, 0, limits[2], limits[2], half, 0),
+    y = c(0, ymax, ymax, 0, 0, ymax, ymax, 0), side = rep(1:2, each = 4))
+  # Labels go where the data and lines leave room, for any selection.
+  along <- seq(0, ymax, length.out = 80)
+  obstacles <- data.frame(x = c(yi, rep(centre, 80), centre - z * along, centre + z * along), y = c(se, along, along, along))
+  # A point's radius and a little air, so that no dot sits against the text.
+  pad <- 6 / max(width - 70, 150) * diff(limits)
+  gap <- 1.2 * pad
+  text_height <- .075 * ymax
+  text_width <- function(chars) chars * 7 / max(width - 70, 150) * diff(limits)
+  place <- function(spots, chars) {
+    label_width <- text_width(chars)
+    left <- spots$x - spots$hjust * label_width
+    spots <- spots[left >= limits[1] & left + label_width <= limits[2], , drop = FALSE]
+    if (!nrow(spots)) return(NULL)
+    spot <- metaUI_label_spot(spots, label_width, text_height, obstacles, pad)
+    left <- spot$x - spot$hjust * label_width
+    obstacles <<- rbind(obstacles, expand.grid(x = seq(left, left + label_width, length.out = 8), y = spot$y + c(-1, 0, 1) * text_height / 2))
+    spot
+  }
+  label <- function(spot, text, colour, parse = FALSE) {
+    if (is.null(spot)) return(NULL)
+    ggplot2::annotate("text", x = spot$x, y = spot$y, label = text, hjust = spot$hjust, parse = parse, size = 4.9, colour = colour, family = colours$family)
+  }
+  # Beside a limit line, the text clears the line at the box's lower edge, where the line is furthest out.
+  beside <- function(y) c(centre + z * (y + text_height / 2) + gap, centre - z * (y + text_height / 2) - gap)
+  y_pooled <- text_height / 2 + .005 * ymax
+  pooled_text <- paste0("pooled ", metaUI_minus(formatC(scale$back(centre), format = "f", digits = if (scale$ratio) metaUI_digits(exp(fit$ci.lb), exp(fit$ci.ub)) else metaUI_digits(fit$ci.lb, fit$ci.ub))))
+  # Near the apex if there is room there, else lower down the centre line, where large datasets thin out.
+  down <- seq(.3, .95, by = .13) * ymax
+  pooled <- place(rbind(data.frame(x = beside(y_pooled), y = y_pooled, hjust = c(0, 1)),
+    data.frame(x = rep(centre + c(1, -1) * gap, length(down)), y = rep(down, each = 2), hjust = rep(c(0, 1), length(down)))), nchar(pooled_text))
+  # p < .05 in a corner of a grey region, p >= .05 in the white funnel, each wholly inside.
+  corner_y <- c(.05, .05, .95, .95) * ymax
+  corner <- data.frame(x = c(limits[1] + gap, limits[2] - gap, limits[1] + gap, limits[2] - gap), y = corner_y, hjust = c(0, 1, 0, 1))
+  corner <- corner[abs(corner$x) - text_width(6) > z * (corner$y + text_height / 2), , drop = FALSE]
+  below <- place(corner, 6)
+  inner <- expand.grid(y = c(.95, .86, .77) * ymax, at = c(0, -.45, .45, -.7, .7))
+  inner$x <- inner$at * z * inner$y
+  inner$hjust <- .5
+  inner <- inner[abs(inner$x) + text_width(6) / 2 < z * (inner$y - text_height / 2), c("x", "y", "hjust"), drop = FALSE]
+  above <- place(inner, 6)
+  heights <- seq(.92, .2, by = -.06) * ymax
+  limit <- place(data.frame(x = c(rbind(beside(heights)[seq_along(heights)], beside(heights)[length(heights) + seq_along(heights)])),
+    y = rep(heights, each = 2), hjust = rep(c(0, 1), length(heights))), 10)
+  ggplot2::ggplot() +
+    ggplot2::geom_polygon(data = region, ggplot2::aes(.data$x, .data$y, group = .data$side), fill = colours$shade) +
+    ggplot2::annotate("segment", x = centre, xend = centre, y = 0, yend = ymax, linetype = 2, linewidth = .4, colour = colours$accent) +
+    ggplot2::annotate("path", x = centre + c(-half, 0, half), y = c(ymax, 0, ymax), linetype = 2, linewidth = .4, colour = colours$accent) +
+    ggplot2::geom_point(data = data.frame(yi = yi, se = se), ggplot2::aes(.data$yi, .data$se), colour = colours$slate, alpha = .6, size = 2) +
+    label(below, 'italic(p) < ".05"', colours$slate, parse = TRUE) +
+    label(limit, "95% limits", colours$accent) +
+    label(above, 'italic(p) >= ".05"', colours$slate, parse = TRUE) +
+    label(pooled, pooled_text, colours$accent) +
+    ggplot2::scale_y_reverse(breaks = metaUI_funnel_ticks(se), expand = c(0, 0)) +
+    (if (scale$ratio) {
+      ticks <- metaUI_ratio_ticks(limits, if (width >= 560) 8 else 5)
+      ggplot2::scale_x_continuous(limits = limits, expand = c(0, 0), breaks = log(ticks), labels = metaUI_tick_labels(ticks))
+    } else if (back) {
+      ticks <- thin(pretty(tanh(limits), 8), tanh(limits)); ticks <- ticks[abs(ticks) < 1]
+      ggplot2::scale_x_continuous(limits = limits, expand = c(0, 0), breaks = atanh(ticks), labels = metaUI_minus(format(ticks, trim = TRUE)))
+    } else ggplot2::scale_x_continuous(limits = limits, expand = c(0, 0), breaks = thin(pretty(limits, 8), limits), labels = function(x) metaUI_minus(format(x, trim = TRUE)))) +
+    ggplot2::labs(x = metaUI_label_expr(xlab), y = if (back) paste0("Standard error (", gsub("</?i>", "", scale$fit), ")") else "Standard error") +
+    metaUI_plot_theme(colours) +
+    ggplot2::theme(panel.grid.major.y = ggplot2::element_blank())
+}
+
+# Effect-size labels ending in a statistic's single letter ("Hedges g", "Correlation r") set it in italics.
+metaUI_label_html <- function(label) {
+  sub("(^|[[:space:]])([A-Za-z])$", "\\1<i>\\2</i>", htmltools::htmlEscape(label))
+}
+metaUI_label_expr <- function(label) {
+  if (!grepl("(^|[[:space:]])[A-Za-z]$", label)) return(label)
+  rest <- sub("[[:space:]]*[A-Za-z]$", "", label)
+  letter <- sub(".*([A-Za-z])$", "\\1", label)
+  if (nzchar(rest)) bquote(.(rest) ~ italic(.(letter))) else bquote(italic(.(letter)))
+}
+
+# True minus signs for display; downloads keep plain numbers.
+# A value that rounds to zero loses its sign: "-0.000" says nothing "0.000" does not.
+metaUI_minus <- function(x) gsub("-", "\u2212", sub("^-(0(\\.0+)?)$", "\\1", x), fixed = TRUE)
+
+# Colours and font shared by every plot. The font applies on screen only: PDF devices
+# reject system font names, so downloads use their device default.
+metaUI_plot_colours <- function(accent = "#1d5c48", ink = "#1a2530", grid = "#e3e7ea", background = "#FFFFFF",
+                                slate = "#55626e", shade = "#eceff1", bars = "#b4bcc4", attention = "#8a4b00", family = metaUI_plot_family()) {
+  list(accent = accent, ink = ink, grid = grid, background = background, slate = slate,
+       shade = shade, bars = bars, attention = attention, family = family)
+}
+
+# Plots use the interface font where the graphics device can load it (ragg, on a server);
+# elsewhere, including webR, Arial or the device default stands in.
+metaUI_plot_family <- function(font_dir = file.path("www", "fonts")) {
+  regular <- file.path(font_dir, "plot-regular.ttf")
+  if (!file.exists(regular) || !requireNamespace("systemfonts", quietly = TRUE) || !requireNamespace("ragg", quietly = TRUE)) return("Arial")
+  tryCatch({
+    systemfonts::register_font("metaUI Sans", plain = regular, bold = file.path(font_dir, "plot-bold.ttf"),
+      italic = file.path(font_dir, "plot-italic.ttf"), bolditalic = file.path(font_dir, "plot-bold.ttf"))
+    "metaUI Sans"
+  }, error = function(e) "Arial")
+}
+
+metaUI_base_par <- function(colours) {
+  list(family = colours$family, col = colours$ink, col.axis = colours$slate, col.lab = colours$ink, fg = colours$slate,
+       bg = colours$background, las = 1, mgp = c(2.7, .6, 0), tcl = -.25, cex = 1.08, cex.axis = 1, cex.lab = 1, font.lab = 1, bty = "n")
+}
+
+# The zcurve package draws fixed colours; recolour its own ggplot layers. Statistics are
+# untouched: its annotations move out of the plot, into the "statistics" attribute.
+metaUI_zcurve_plot <- function(fit, colours, narrow = FALSE) {
+  plot <- zcurve::plot.zcurve(fit, annotation = TRUE, plot_type = "ggplot", main = "")
+  is_text <- vapply(plot$layers, function(layer) inherits(layer$geom, "GeomText"), logical(1))
+  statistics <- unlist(lapply(plot$layers[is_text], function(layer) as.character(layer$data$label)))
+  threshold <- stats::qnorm(fit$control$sig_level / 2, lower.tail = FALSE)
+  plot$layers <- lapply(plot$layers[!is_text], function(layer) {
+    params <- layer$aes_params
+    if (inherits(layer$geom, "GeomRect")) {
+      # The package widens the last bin before the threshold. Same density, drawn as regular bins.
+      bins <- layer$data
+      width <- stats::median(bins$xmax - bins$xmin)
+      wide <- bins$xmax - bins$xmin > 1.5 * width
+      if (any(wide)) {
+        extra <- bins[wide, , drop = FALSE]
+        extra$xmin <- bins$xmin[wide] + width
+        bins$xmax[wide] <- bins$xmin[wide] + width
+        layer$data <- rbind(bins, extra)
+      }
+      # Both groups opaque, so the significant bars differ in hue rather than weight.
+      params$fill <- if (identical(params$colour, "blue")) grDevices::colorRampPalette(c(colours$background, colours$accent))(100)[62] else colours$bars
+      params$alpha <- 1
+      params$colour <- colours$background
+      params$linewidth <- .3
+    } else if (inherits(layer$geom, "GeomVline")) {
+      # The fitting threshold coincides with the significance line by default: draw one line.
+      if (identical(params$colour, "blue") && isTRUE(all.equal(fit$control$a, threshold))) params$alpha <- 0
+      params$colour <- colours$ink
+      params$linewidth <- .4
+      params$linetype <- 2
+    } else {
+      params$colour <- colours$ink
+      params$linewidth <- .8
+    }
+    layer$aes_params <- params
+    layer
+  })
+  # The threshold's labels sit above the panel, clear of any bar; on phones the statistic takes a line of its own.
+  stat <- sprintf('italic(z) > "%s" * "," ~ italic(p) < "%s"', round(threshold, 2), sub("^0", "", format(fit$control$sig_level)))
+  top <- if (narrow) -1.7 else -.4
+  plot <- plot + ggplot2::annotate("text", x = threshold + .12, y = Inf, vjust = top, hjust = 0, size = 4.9, colour = colours$accent, family = colours$family, parse = TRUE,
+      label = if (narrow) '"significant"' else paste('"significant," ~', stat)) +
+    (if (narrow) ggplot2::annotate("text", x = threshold + .12, y = Inf, vjust = -.4, hjust = 0, size = 4.9, colour = colours$accent, family = colours$family, parse = TRUE, label = stat)) +
+    ggplot2::annotate("text", x = threshold - .12, y = Inf, vjust = top, hjust = 1, size = 4.9, colour = colours$slate, family = colours$family, parse = TRUE, label = '"not significant"') +
+    metaUI_plot_theme(colours)
+  # The curve's name sits beyond its end, in the right margin, clear of the data whatever
+  # the selection; tests beyond the plot's end are counted beneath it.
+  right <- max(ggplot2::layer_scales(plot)$x$get_limits())
+  line <- plot$layers[[which(vapply(plot$layers, function(layer) inherits(layer$geom, "GeomLine"), logical(1)))[1]]]$data
+  end <- line[which.max(line$x), ]
+  beyond <- sum(fit$data > right)
+  plot <- plot +
+    ggplot2::annotate("text", x = Inf, y = end$y, hjust = -.05, size = 4.9, colour = colours$ink, family = colours$family, parse = TRUE, label = 'italic(z) * "-curve fit"') +
+    ggplot2::theme(plot.margin = ggplot2::margin(if (narrow) 46 else 26, 66, 4, 4))
+  plot$coordinates$clip <- "off"
+  x_scale <- plot$scales$get_scales("x")
+  # The axis title counts the tests beyond the plot's end, where no tick label can collide with it.
+  note <- if (beyond > 0L) paste0(" (", beyond, if (beyond == 1L) " test" else " tests", " beyond ", format(right), " not shown)") else ""
+  if (!is.null(x_scale)) x_scale$name <- bquote(italic(z) * "-score" * .(note))
+  y_scale <- plot$scales$get_scales("y")
+  if (!is.null(y_scale)) {
+    # The package fixes its own limits and breaks; end the axis on a labelled tick above every bar.
+    heights <- unlist(lapply(plot$layers, function(layer) {
+      if (inherits(layer$geom, "GeomRect")) layer$data$ymax else if (inherits(layer$geom, "GeomLine")) layer$data$y
+    }))
+    ticks <- pretty(c(0, max(heights, na.rm = TRUE)))
+    y_scale$limits <- range(ticks)
+    y_scale$breaks <- ticks
+    y_scale$expand <- ggplot2::expansion(mult = 0)
+  }
+  attr(plot, "statistics") <- gsub(" ,", ", ", statistics, fixed = TRUE)
+  plot
+}
+
+# Choose non-overlapping positions for the five p-curve percentage labels against all three curves.
+metaUI_pcurve_label_spots <- function(d, top) {
+  sample_curve <- function(y) {
+    xs <- unlist(lapply(seq_len(nrow(d) - 1L), function(i) seq(d$p[i], d$p[i + 1L], length.out = 40L)))
+    ys <- unlist(lapply(seq_len(nrow(d) - 1L), function(i) seq(y[i], y[i + 1L], length.out = 40L)))
+    data.frame(x = xs, y = ys)
+  }
+  all_pts <- rbind(sample_curve(d$observed), sample_curve(d$power), sample_curve(d$flat))
+  # Size the collision box for narrow (~420 px) plots too, where fixed-pt text spans more x units.
+  h <- top * 0.064
+  dx_grid <- c(0, 0.0022, -0.0022, 0.0038, -0.0038, 0.0052, -0.0052)
+  dy_grid <- c(0.75, -0.75, 1.05, -1.05, 0, 1.5, -1.5, 2.1, 2.8, 3.6, 4.4, 5.4, 6.4) * h
+  placed <- data.frame(x = numeric(), y = numeric(), w = numeric())
+  out_x <- numeric(nrow(d))
+  out_y <- numeric(nrow(d))
+  for (i in seq_len(nrow(d))) {
+    lab <- paste0(round(d$observed[i]), "%")
+    w <- 0.0022 * nchar(lab) + 0.0026
+    px <- d$p[i]; py <- d$observed[i]
+    cand <- expand.grid(dx = dx_grid, dy = dy_grid)
+    cand <- cand[!(cand$dx == 0 & cand$dy == 0), , drop = FALSE]
+    cand$x <- px + cand$dx
+    cand$y <- py + cand$dy
+    # Keep inside the plot area; stay above y = 0 so labels never cross the axis.
+    cand <- cand[cand$x - w / 2 >= 0.0080 & cand$x + w / 2 <= 0.0512 &
+      cand$y - h / 2 >= top * 0.008 & cand$y + h / 2 <= top * 0.985, , drop = FALSE]
+    if (!nrow(cand)) {
+      out_x[i] <- px; out_y[i] <- min(top * 0.94, py + h)
+      next
+    }
+    score <- vapply(seq_len(nrow(cand)), function(j) {
+      cx <- cand$x[j]; cy <- cand$y[j]
+      hit_curve <- sum(abs(all_pts$x - cx) <= w / 2 + 0.0008 & abs(all_pts$y - cy) <= h / 2 + top * 0.014)
+      hit_dot <- sum(abs(d$p - cx) <= w / 2 + 0.0012 & abs(d$observed - cy) <= h / 2 + top * 0.018)
+      hit_lab <- if (nrow(placed)) sum(abs(placed$x - cx) <= (w + placed$w) / 2 + 0.0032 & abs(placed$y - cy) <= h * 1.25) else 0
+      cross_power <- as.numeric((cy - d$power[i]) * (py - d$power[i]) < 0 && abs(py - d$power[i]) > top * 0.015)
+      # Strongly prefer staying horizontally aligned with the dot when clear, while allowing
+      # sideways escape from steep V-shaped valleys.
+      dist <- ((cx - px) / 0.0025)^2 + ((cy - py) / h)^2
+      hit_curve * 150 + hit_dot * 300 + hit_lab * 600 + cross_power * 4 + dist + if (cy < py) 0.15 else 0
+    }, numeric(1))
+    best <- which.min(score)
+    out_x[i] <- cand$x[best]
+    out_y[i] <- cand$y[best]
+    placed <- rbind(placed, data.frame(x = out_x[i], y = out_y[i], w = w))
+  }
+  data.frame(x = out_x, y = out_y)
+}
+
+# The p-curve's values (pcurve()$PlotData) in the same plot system as every other chart.
+metaUI_pcurve_plot <- function(data, colours) {
+  d <- data.frame(p = data[[1]], observed = data[[2]], power = data[[3]], flat = data[[4]])
+  top <- min(110, max(d$observed, d$power, d$flat) * 1.16 + 4)
+  step <- top * .05
+  spots <- metaUI_pcurve_label_spots(d, top)
+  ends <- c(observed = d$observed[5], power = d$power[5], flat = d$flat[5])
+  placed <- ends
+  for (name in names(sort(ends))[-1]) placed[name] <- max(ends[name], max(placed[ends <= ends[name] & names(ends) != name]) + step * 1.1)
+  text <- function(...) ggplot2::annotate("text", size = 4.4, family = colours$family, ...)
+  point_label <- function(...) {
+    args <- list("label", size = 4.2, family = colours$family, fill = colours$background,
+      label.padding = grid::unit(0.1, "lines"), ...)
+    if (utils::packageVersion("ggplot2") >= "4.0.0") args$border.colour <- NA else args$label.size <- 0
+    do.call(ggplot2::annotate, args)
+  }
+  ggplot2::ggplot(d, ggplot2::aes(x = .data$p)) +
+    ggplot2::geom_line(ggplot2::aes(y = .data$flat), colour = colours$slate, linetype = 3, linewidth = .5) +
+    ggplot2::geom_line(ggplot2::aes(y = .data$power), colour = colours$slate, linetype = 5, linewidth = .5) +
+    ggplot2::geom_line(ggplot2::aes(y = .data$observed), colour = colours$accent, linewidth = .8) +
+    ggplot2::geom_point(ggplot2::aes(y = .data$observed), colour = colours$accent, size = 1.8) +
+    # Values sit near their points, clear of the observed and reference lines.
+    point_label(x = spots$x, y = spots$y, label = paste0(round(d$observed), "%"), colour = colours$accent) +
+    text(x = .0511, y = placed[["observed"]], label = "Observed", hjust = 0, colour = colours$accent, fontface = "bold") +
+    text(x = .0511, y = placed[["power"]], label = "33% power", hjust = 0, colour = colours$slate) +
+    text(x = .0511, y = placed[["flat"]], label = "No effect", hjust = 0, colour = colours$slate) +
+    ggplot2::scale_x_continuous(breaks = d$p, labels = sub("^0", "", format(d$p, nsmall = 2)), name = NULL) +
+    ggplot2::scale_y_continuous(breaks = seq(0, 100, 25), labels = function(x) paste0(x, "%"), name = "Share of significant results", expand = c(0, 0)) +
+    # Two runs for the axis title, because plotmath leaves a gap after an italic letter.
+    ggplot2::annotate("text", x = .03, y = -Inf, vjust = 3.7, hjust = 1, label = "p", fontface = "italic", size = 5.1, colour = colours$ink, family = colours$family) +
+    ggplot2::annotate("text", x = .03, y = -Inf, vjust = 3.7, hjust = 0, label = "-value", size = 5.1, colour = colours$ink, family = colours$family) +
+    ggplot2::coord_cartesian(xlim = c(.0095, .0505), ylim = c(0, top), expand = FALSE, clip = "off") +
+    metaUI_plot_theme(colours) +
+    ggplot2::theme(plot.margin = ggplot2::margin(6, 92, 28, 4))
+}
+
+metaUI_plot_theme <- function(colours, family = colours$family) {
+  ggplot2::theme_minimal(base_size = 13, base_family = family) +
+    ggplot2::theme(text = ggplot2::element_text(colour = colours$ink),
+      axis.text = ggplot2::element_text(colour = colours$slate, size = 14),
+      axis.title = ggplot2::element_text(colour = colours$ink, size = 14.5),
+      plot.background = ggplot2::element_rect(fill = colours$background, colour = NA),
+      panel.background = ggplot2::element_rect(fill = colours$background, colour = NA),
+      panel.grid.minor = ggplot2::element_blank(),
+      panel.grid.major.x = ggplot2::element_blank(),
+      panel.grid.major.y = ggplot2::element_line(colour = colours$grid, linewidth = .4),
+      axis.line.x = ggplot2::element_line(colour = colours$slate, linewidth = .3),
+      axis.ticks.x = ggplot2::element_line(colour = colours$slate, linewidth = .3))
+}
+
+# Correlations fitted on r get intervals symmetric around the estimate, which can pass -1 or 1.
+# Displays cut such limits at the bound (`bounds`, NULL for other scales); the "truncated"
+# attribute says whether any limit was cut. Downloads keep the computed limits (metaUI_truncation_label).
+metaUI_interval_columns <- c("LCL", "UCL", "PI_LCL", "PI_UCL")
+# For tables, `width = TRUE` keeps the computed LCL-UCL width as `computed_width` (forest marker sizes).
+metaUI_truncate <- function(x, bounds, cols = metaUI_interval_columns, width = FALSE) {
+  if (is.null(x)) return(x)
+  if (width && !is.null(bounds)) x$computed_width <- x$UCL - x$LCL
+  cut <- FALSE
+  if (!is.null(bounds)) for (col in intersect(cols, names(x))) {
+    out <- which(x[[col]] < bounds[1] | x[[col]] > bounds[2])
+    if (length(out)) { x[[col]][out] <- pmin(pmax(x[[col]][out], bounds[1]), bounds[2]); cut <- TRUE }
+  }
+  attr(x, "truncated") <- cut
+  x
+}
+metaUI_truncation_text <- "Interval limits beyond \u22121 or 1 are shown as \u22121 or 1 (truncated): no correlation lies beyond them, but intervals computed on the r scale can pass them. Downloads keep the computed limits."
+metaUI_truncation_note <- function(...) if (any(vapply(list(...), function(x) isTRUE(attr(x, "truncated")), logical(1))))
+  paste0('<p class="metaui-note metaui-truncation-note">', metaUI_truncation_text, "</p>") else ""
+# Downloads: the computed limits, with a column naming the rows whose limits the app shows truncated.
+metaUI_truncation_label <- function(x, bounds, cols = metaUI_interval_columns) {
+  if (is.null(bounds) || is.null(x) || !nrow(x)) return(x)
+  out <- Reduce(`|`, lapply(intersect(cols, names(x)), function(col) !is.na(x[[col]]) & (x[[col]] < bounds[1] | x[[col]] > bounds[2])), FALSE)
+  if (any(out)) x$interval_note <- ifelse(out, "Limits here pass -1 or 1 and are as computed; wherever the app shows them, it truncates them at -1 or 1.", "")
+  x
+}
+
+# Shared axis for intervals drawn in table rows. Positions are percentages of the cell,
+# so the drawing follows the column width and stays sharp at any pixel density.
+# ratio: values are ratios, drawn on the log scale around 1, so that symmetric intervals look symmetric.
+metaUI_track_scale <- function(values, ratio = FALSE) {
+  null <- if (ratio) 1 else 0
+  values <- c(null, values[is.finite(values) & (!ratio | values > 0)])
+  position <- function(x) if (ratio) log(x) else x
+  limits <- range(position(values))
+  pad <- max(diff(limits), .1) * .04
+  limits <- limits + c(-pad, pad)
+  ticks <- if (ratio) metaUI_ratio_ticks(limits) else pretty(values, n = 5)
+  ticks <- ticks[position(ticks) >= limits[1] & position(ticks) <= limits[2]]
+  list(limits = limits, ticks = ticks, null = null, ratio = ratio, at = function(x) 100 * (position(x) - limits[1]) / diff(limits))
+}
+
+metaUI_track_style <- function(left, width = NULL) {
+  paste0("left:", round(left, 2), "%", if (!is.null(width)) paste0(";width:", round(width, 2), "%"))
+}
+
+# band: the lower and upper equivalence bounds, shaded between.
+metaUI_track_grid <- function(scale, band = NULL) {
+  null <- if (is.null(scale$null)) 0 else scale$null
+  paste0(
+    if (!is.null(band)) { from <- max(0, scale$at(band[1])); to <- min(100, scale$at(band[2]))
+      sprintf('<i class="metaui-track-band" style="%s"></i>', metaUI_track_style(from, to - from)) },
+    paste(sprintf('<i class="%s" style="%s"></i>', ifelse(scale$ticks == null, "metaui-track-zero", "metaui-track-grid"),
+      metaUI_track_style(scale$at(scale$ticks))), collapse = ""),
+    if (!null %in% scale$ticks) sprintf('<i class="metaui-track-zero" style="%s"></i>', metaUI_track_style(scale$at(null))))
+}
+
+metaUI_track_axis <- function(scale, title) {
+  paste0('<div class="metaui-track metaui-axis" aria-hidden="true"><span class="metaui-axis-title">', metaUI_label_html(title), '</span>',
+    paste(sprintf('<span class="metaui-axis-tick" style="%s">%s</span>', metaUI_track_style(scale$at(scale$ticks)),
+      if (isTRUE(scale$ratio)) metaUI_tick_labels(scale$ticks) else metaUI_minus(format(scale$ticks, trim = TRUE))), collapse = ""), '</div>')
+}
+
+# hollow: an outlined diamond, for an interval that includes zero.
+metaUI_track_row <- function(scale, es, lcl, ucl, band = NULL, dots = NULL, dot_labels = NULL, size = NULL, ref = NULL, diamond = FALSE, combined = FALSE, dot_sizes = NULL, hollow = FALSE) {
+  has_interval <- is.finite(lcl) && is.finite(ucl)
+  # A diamond always spans the interval, with its tallest point at the estimate.
+  spans <- diamond && is.finite(es) && has_interval && ucl > lcl
+  paste0('<div class="metaui-track" aria-hidden="true">', metaUI_track_grid(scale, band),
+    if (!is.null(ref) && is.finite(ref)) sprintf('<i class="metaui-track-ref" style="%s"></i>', metaUI_track_style(scale$at(ref))),
+    # metaui.js spreads these beneath the interval once the row's width is known.
+    if (length(dots)) paste(sprintf('<i class="metaui-track-dot" style="%s%s"%s></i>', metaUI_track_style(scale$at(dots)),
+      if (length(dot_sizes)) sprintf(";width:%1$.1fpx;height:%1$.1fpx;margin:%2$.2fpx 0 0 %2$.2fpx", dot_sizes, -dot_sizes / 2) else "",
+      if (length(dot_labels)) sprintf(' title="%s"', htmltools::htmlEscape(dot_labels, attribute = TRUE)) else ""), collapse = ""),
+    if (spans && hollow) sprintf('<svg class="metaui-track-diamond metaui-track-hollow" style="%1$s" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><polygon points="0.8,5 %2$.1f,0.8 99.2,5 %2$.1f,9.2" vector-effect="non-scaling-stroke"/></svg>',
+      metaUI_track_style(scale$at(lcl), scale$at(ucl) - scale$at(lcl)), 100 * (scale$at(es) - scale$at(lcl)) / (scale$at(ucl) - scale$at(lcl)))
+    else if (spans) sprintf('<i class="metaui-track-diamond" style="%1$s;clip-path:polygon(0 50%%,%2$.1f%% 0,100%% 50%%,%2$.1f%% 100%%)"></i>',
+      metaUI_track_style(scale$at(lcl), scale$at(ucl) - scale$at(lcl)), 100 * (scale$at(es) - scale$at(lcl)) / (scale$at(ucl) - scale$at(lcl)))
+    else paste0(
+      if (has_interval) sprintf('<i class="metaui-track-ci" style="%s"></i>', metaUI_track_style(scale$at(lcl), scale$at(ucl) - scale$at(lcl))),
+      if (is.finite(es)) sprintf('<i class="metaui-track-point%s" style="%s%s"></i>', if (combined) " metaui-track-combined" else "", metaUI_track_style(scale$at(es)),
+        if (!is.null(size)) sprintf(";width:%1$.1fpx;height:%1$.1fpx;margin:%2$.2fpx 0 0 %2$.2fpx", size, -size / 2) else "")),
+    "</div>")
+}
+
+# An interval several times wider than is typical in the table (an estimator that broke down on
+# few studies, say) would squeeze the rest into dots. Such rows are drawn to the axis edge with
+# an arrow; the primary model's interval is never clipped. Comparing with the median width keeps
+# two broken estimators from shielding each other. Widths of ratios are compared on the log scale they are drawn on.
+metaUI_clipped_rows <- function(table, first = integer(), times = 5, ratio = FALSE) {
+  width <- ifelse(table$status == "ok", if (ratio) suppressWarnings(log(table$UCL) - log(table$LCL)) else table$UCL - table$LCL, NA_real_)
+  ok <- which(is.finite(width) & width > 0)
+  if (length(ok) < 3L) return(integer())
+  setdiff(ok[width[ok] > times * stats::median(width[ok])], first)
+}
+
+metaUI_track_clipped <- function(scale, es, lcl, ucl, band = NULL, ref = NULL) {
+  # The axis ends as values (ratios, where the axis is drawn on the log scale).
+  limits <- if (isTRUE(scale$ratio)) exp(scale$limits) else scale$limits
+  lo <- max(lcl, limits[1]); hi <- min(ucl, limits[2])
+  inside <- is.finite(es) && es >= limits[1] && es <= limits[2]
+  row <- metaUI_track_row(scale, if (inside) es else NA_real_, lo, hi, band, ref = ref)
+  arrows <- paste0(if (lcl < limits[1]) '<i class="metaui-track-arrow metaui-track-arrow-left"></i>',
+    if (ucl > limits[2]) '<i class="metaui-track-arrow metaui-track-arrow-right"></i>')
+  sub("</div>$", paste0(arrows, "</div>"), row)
+}
+
+# First screen: the selected effects themselves, before any model is fitted.
+metaUI_effects_strip <- function(values, axis_title, ratio = FALSE) {
+  scale <- metaUI_track_scale(values, ratio)
+  # A dot histogram: one dot per effect, stacked within narrow bins (of log ratios, for ratios).
+  width <- diff(scale$limits) / 120
+  bins <- round((if (ratio) log(values) else values) / width) * width
+  if (ratio) bins <- exp(bins)
+  rank <- stats::ave(seq_along(bins), bins, FUN = seq_along)
+  step <- min(5.5, 110 / max(rank))
+  height <- ceiling(max(rank) * step + 6)
+  dots <- paste(sprintf('<i class="metaui-track-dot" style="%s;bottom:%.1fpx"></i>', metaUI_track_style(scale$at(bins)), (rank - 1) * step + 1), collapse = "")
+  paste0('<div class="metaui-strip" role="img" aria-label="Dot histogram of every effect size in the dataset">',
+    sprintf('<div class="metaui-track metaui-stack" style="height:%dpx">%s%s</div>', height, metaUI_track_grid(scale), dots), metaUI_track_axis(scale, axis_title), "</div>")
+}
+
+# What a model's k counts. Study-level fits and RVE report studies, whatever their level of fit.
+metaUI_count_unit <- function(row, studies = NA) {
+  if (is.na(row$k)) return("")
+  if (row$aggregated || identical(as.numeric(row$k), as.numeric(studies))) return("studies")
+  if ("input_rows" %in% names(row) && identical(as.numeric(row$k), as.numeric(row$input_rows))) return("effects")
+  ""
+}
+
+# Plain wording for the reasons and warnings that model packages give; downloads keep the original text.
+metaUI_visitor_messages <- c(
+  "Minimal number of three studies" = "Needs at least three studies.",
+  "computationally singular" = "This selection has too little variation to fit the model.",
+  "Missing model interval" = "The model gave an estimate but no interval.",
+  "Nonfinite estimate, interval, or count" = "The model gave no finite estimate.",
+  "Model extraction must return one value per field" = "The model gave no usable estimate.",
+  "Regression requires variable precision" = "Needs at least three studies with different standard errors.",
+  "all studies have the same precision" = "Needs studies with different standard errors.",
+  "correlations of -1 or 1 have no Fisher z" = "All selected correlations are \u22121 or 1, which have no Fisher z.",
+  "No eligible rows" = "No effects selected.",
+  "Invalid required effect/variance inputs" = "Some selected effects have no usable effect size or variance.",
+  "P-curve effect estimation is available only for standardized mean differences" = "Available only for standardized mean differences.",
+  "requires valid N > 2" = "Needs sample sizes above 2 for the selected studies.",
+  "P-curve effect estimate fell below zero" = "The estimate fell below zero, outside the range p-curve searches, so none is reported.",
+  "fewer than two studies remain" = "Fewer than two studies remain.",
+  "Bayesian analysis exceeds the configured study limit" = "This selection has more studies than the Bayesian model is set to handle; select fewer studies.",
+  "non-finite finite-difference value" = "The model could not be fitted to so few or so similar effects.",
+  "Requires explicit positive or negative effect direction" = "Needs an expected direction, which the authors did not state.",
+  "P-curve requires explicit effect direction" = "Needs an expected direction, which the authors did not state.",
+  "No direction-consistent first/last effects remain" = "No selected study has an effect in the expected direction.",
+  "P-curve effect estimation only supported for SMD" = "Available only for standardized mean differences.",
+  "Bayesian analysis requires at least two studies" = "Needs at least two studies.",
+  "p-value intervals contains no effect sizes" = "No studies fall in one of the p-value ranges the model compares, so its estimate is unstable.",
+  "p-value intervals contains three or fewer effect sizes" = "Few studies fall in one of the p-value ranges the model compares, so its estimate may be unstable.",
+  "Unreliable fit" = "The fit is unreliable: some of its standard errors could not be computed.",
+  "NaNs produced" = "Some standard errors could not be computed, a sign that the fit is unreliable.",
+  "Single-level factor(s) found in 'random'" = "There is only one study, so the variance between studies cannot be estimated and is set to 0.",
+  "non-finite value supplied by optim" = "The model could not be fitted to so few or so similar effects.",
+  "exactly singular" = "This selection has too little variation to fit the model.",
+  "There must be at least 10 z-scores in the fitting range" = "Needs at least 10 significant results (z between 1.96 and 6); far more are recommended.",
+  # Newer zcurve versions word it this way.
+  "There must be at least 10 informative z-scores in the fitting range" = "Needs at least 10 significant results (z between 1.96 and 6); far more are recommended.",
+  "Two or less significant" = "Needs at least three significant results (p < .05).",
+  "Processing terminated since k <= 1" = "Needs at least two effects.",
+  "Processing terminated since k = 1" = "Needs at least two effects.",
+  "Robust variance estimation needs at least two studies" = "Needs at least two studies.",
+  "non-conformable arguments" = "The model could not be fitted to so few effects.",
+  "Small-sample degrees of freedom below 4" = "Too few studies for robust variance estimation (small-sample degrees of freedom below 4): its interval and p-value are unreliable.")
+metaUI_visitor_message <- function(x) {
+  hit <- names(metaUI_visitor_messages)[vapply(names(metaUI_visitor_messages), grepl, logical(1), x = x, fixed = TRUE)]
+  if (length(hit)) unname(metaUI_visitor_messages[hit[1]]) else x
+}
+# What visitors read for a message no entry above translates; downloads keep the message as R gave it.
+metaUI_visitor_general <- "The model could not be fitted to this selection, usually because it has too few studies or effects, or too little variation among them, for this model."
+# Why a model was not estimated, in plain words: a warning that says what is missing, else the reason,
+# else another warning, else the general sentence. `from_warning` says whether a warning supplied it.
+# A failed model without any recorded reason also gets the general sentence.
+metaUI_visitor_explanation <- function(reason, warnings = "") {
+  reason <- if (is.null(reason) || is.na(reason)) "" else as.character(reason)
+  parts <- if (!is.null(warnings) && !is.na(warnings) && nzchar(warnings)) strsplit(warnings, "; ", fixed = TRUE)[[1]] else character()
+  plain <- vapply(parts, metaUI_visitor_message, character(1), USE.NAMES = FALSE)
+  known <- plain != parts
+  needs <- known & startsWith(plain, "Needs")
+  said <- metaUI_visitor_message(reason)
+  if (any(needs)) list(text = plain[needs][1], from_warning = TRUE)
+  else if (!identical(said, reason)) list(text = said, from_warning = FALSE)
+  else if (any(known)) list(text = plain[known][1], from_warning = TRUE)
+  else list(text = metaUI_visitor_general, from_warning = FALSE)
+}
+metaUI_visitor_reason <- function(reason, warnings = "") metaUI_visitor_explanation(reason, warnings)$text
+# A failed row's reason already says that its standard errors could not be computed.
+# `except` is a plain message already shown as the failure reason, so it is not repeated.
+metaUI_visitor_warnings <- function(warnings, failed = FALSE, except = "") {
+  parts <- strsplit(warnings, "; ", fixed = TRUE)[[1]]
+  if (failed) parts <- parts[!grepl("NaNs produced", parts, fixed = TRUE)]
+  # A model that was not estimated already has a plain reason; only warnings metaUI can put in plain words add to it.
+  if (failed) parts <- parts[vapply(parts, function(w) !identical(metaUI_visitor_message(w), w), logical(1))]
+  # "No effects in a range" already covers "few effects in a range".
+  if (any(grepl("contains no effect sizes", parts, fixed = TRUE))) parts <- parts[!grepl("three or fewer effect sizes", parts, fixed = TRUE)]
+  plain <- unique(vapply(parts, metaUI_visitor_message, character(1)))
+  paste(plain[plain != except], collapse = " ")
+}
+# A row's footnote: its warnings in plain words, without one a failed row already gives as its reason.
+metaUI_visitor_footnote <- function(reason, warnings, failed) {
+  if (is.null(warnings) || is.na(warnings) || !nzchar(warnings)) return("")
+  if (!failed) return(metaUI_visitor_warnings(warnings))
+  why <- metaUI_visitor_explanation(reason, warnings)
+  metaUI_visitor_warnings(warnings, TRUE, if (why$from_warning) why$text else "")
+}
+
+# Visitor-facing table of model estimates: one row per model, every model named, with reasons
+# where a model was not estimated. Downloads keep the full table.
+# independent: every study contributes one effect, so effect-level and study-level models use the
+# same data and the multilevel model is the standard random-effects model.
+metaUI_estimates_html <- function(table, first = integer(), axis_title = "Effect size", bound = NULL, studies = NA, independent = FALSE, ratio = FALSE, primary_note = NULL) {
+  digits <- metaUI_digits(table$LCL[table$status == "ok"], table$UCL[table$status == "ok"])
+  fmt <- function(x) if (is.na(x)) "" else metaUI_minus(formatC(x, format = "f", digits = digits))
+  esc <- function(x) htmltools::htmlEscape(as.character(x))
+  has_note <- !is.null(primary_note) && length(primary_note) == 1L && !is.na(primary_note) && nzchar(primary_note)
+  # Other estimators sit under the primary analysis, grouped by the level they are fitted at.
+  rest <- setdiff(seq_len(nrow(table)), first)
+  order <- c(first, rest[order(table$aggregated[rest])])
+  band <- if (!is.null(bound)) metaUI_bounds(bound, ratio)
+  clipped <- metaUI_clipped_rows(table, first, ratio = ratio)
+  shown <- setdiff(seq_len(nrow(table)), clipped)
+  scale <- metaUI_track_scale(c(table$es[shown], table$LCL[shown], table$UCL[shown], band), ratio)
+  types <- unique(stats::na.omit(table$interval_type[table$status == "ok"]))
+  pet_peese <- if ("pet_peese_selected" %in% names(table)) which(table$pet_peese_selected %in% TRUE) else integer()
+  ref <- if (length(first) && table$status[first[1]] == "ok") table$es[first[1]] else NULL
+  # Warnings are footnotes, so that one long message does not break the rows.
+  note_text <- vapply(seq_len(nrow(table)), function(i) metaUI_visitor_footnote(table$reason[i], table$warnings[i], table$status[i] != "ok"), character(1))
+  warned <- order[nzchar(note_text[order])]
+  rows <- vapply(order, function(i) {
+    row <- table[i, ]
+    ok <- row$status == "ok"
+    # The footnote mark follows the name, so that it cannot wrap onto a line of its own.
+    label <- paste0(esc(row$Model),
+      if (i %in% first && has_note) paste0(' <span class="metaui-primary-note">(', esc(primary_note), ")</span>"),
+      if (i %in% warned) paste0('<sup class="metaui-note-mark">', match(i, warned), "</sup>"),
+      if (i %in% first) paste0(' <span class="metaui-primary-tag">primary', if (!independent) paste0(", ", if (row$aggregated) "study-level" else "effect-level", " fit"), "</span>"),
+      # Confidence intervals need no note; only the rows that differ from them do.
+      if (ok && length(types) > 1L && !startsWith(row$interval_type, "Confidence")) paste0('<span class="metaui-row-note">', esc(row$interval_type), "</span>"),
+      if (ok && i %in% pet_peese) '<span class="metaui-row-note">PET-PEESE estimate</span>',
+      if (ok && isTRUE(row$trimfill_imputed >= 0)) paste0('<span class="metaui-row-note">', format(row$trimfill_imputed, big.mark = ","), if (row$trimfill_imputed == 1) " study" else " studies", " imputed</span>"),
+      if (ok && independent && row$Model == "Random-Effects Multilevel Model") '<span class="metaui-row-note">the standard random-effects model, as each study has one effect</span>',
+      if (ok && independent && row$Model == "Robust Variance Estimation") '<span class="metaui-row-note">close to the random-effects model here; it differs mainly in using a robust standard error</span>')
+    # A row that is not estimated shows no numbers, even where an unreliable fit left some.
+    interval <- if (!ok || (is.na(row$LCL) && is.na(row$UCL))) "" else paste0("[", fmt(row$LCL), ", ", fmt(row$UCL), "]")
+    # Effect-level rows all count the effects they use: RVE reports its studies, which would read
+    # as a different sample beside the multilevel rows. Downloads keep each model's own k.
+    effect_level <- ok && !independent && !isTRUE(row$aggregated) && "input_rows" %in% names(row) && !is.na(row$k)
+    unit <- if (!ok) "" else if (effect_level) "effects" else metaUI_count_unit(row, studies)
+    k_shown <- if (!ok || is.na(row$k)) "" else format(if (effect_level) row$input_rows else row$k, big.mark = ",")
+    if (k_shown == "1") unit <- c(studies = "study", effects = "effect", "")[[if (unit %in% c("studies", "effects")) unit else 3L]]
+    track <- if (ok && i %in% clipped) paste0('<td class="metaui-track-cell">', metaUI_track_clipped(scale, row$es, row$LCL, row$UCL, band, ref), "</td>")
+      else if (ok) paste0('<td class="metaui-track-cell">', metaUI_track_row(scale, row$es, row$LCL, row$UCL, band, ref = ref, diamond = TRUE), "</td>")
+      else paste0('<td class="metaui-reason-cell"><b>', "Not estimated:</b> ", esc(metaUI_visitor_reason(row$reason, row$warnings)), metaUI_author_reason(row$reason), "</td>")
+    position <- match(i, order)
+    opens_group <- !independent && !(i %in% first) && (position == length(first) + 1L || table$aggregated[order[position - 1L]] != row$aggregated)
+    # Methods explains the two levels; the headings stay short enough for one line on phones.
+    level <- if (row$aggregated) "study-level estimators" else "effect-level estimators"
+    group <- if (opens_group) paste0('<tr class="metaui-group-row"><td colspan="5">',
+        if (length(first) && any(table$aggregated[first] == row$aggregated)) paste("Other", level) else paste0(toupper(substr(level, 1, 1)), substring(level, 2)),
+        '</td><td class="metaui-track-cell">', metaUI_track_row(scale, NA_real_, NA_real_, NA_real_, band, ref = ref), "</td></tr>")
+    paste0(group, '<tr', if (i %in% first) ' class="metaui-primary-row"', "><td>", label, '</td><td class="num">', if (ok) fmt(row$es) else "",
+      '</td><td class="num">', interval, '</td><td class="num metaui-k">', k_shown,
+      '</td><td class="metaui-unit">', unit, "</td>", track, "</tr>")
+  }, character(1))
+  interval_head <- if (length(types) && all(grepl("^Confidence", types))) "95% CI" else "95% interval"
+  others <- if (length(first) && nrow(table) > 1L) paste0('<p class="metaui-note metaui-other-estimators">Other estimators answer different questions and are not interchangeable with the primary analysis.',
+    if (!is.null(ref)) paste0(" Each diamond spans a model\u2019s ", interval_head, "; the dashed line marks the primary estimate."), "</p>")
+  if (length(clipped)) others <- paste0(others, '<p class="metaui-note metaui-clipped-note" role="note">', if (length(clipped) == 1L) paste0("The interval of ", esc(table$Model[clipped]), " is far wider than the others and runs beyond the axis, which an arrow at the edge marks; its numbers are in the table.")
+    else paste0("The intervals of ", paste(esc(table$Model[clipped]), collapse = " and "), " are far wider than the others and run beyond the axis, which arrows at the edge mark; their numbers are in the table."), "</p>")
+  pet_p <- if (length(pet_peese)) stats::na.omit(table$pet_intercept_p)[1] else NA_real_
+  bias <- c(if (length(pet_peese)) paste0("PET-PEESE estimate: the conditional rule reports PEESE when PET\u2019s intercept differs from zero (<i>p</i> &lt; .10), PET otherwise; here <i>p</i> ",
+      if (pet_p < .001) "&lt; .001" else paste("=", sub("^0", "", formatC(pet_p, format = "f", digits = 3))), ". Methods explains the test."),
+    if ("trimfill_away_from_zero" %in% names(table) && any(table$trimfill_away_from_zero %in% TRUE & table$status == "ok"))
+      paste0("Trim-and-fill added studies on the same side as the overall estimate, so it moved the estimate further from ", if (ratio) "a ratio of 1" else "zero", " rather than towards it. This happens when smaller studies show weaker effects than larger ones."))
+  bias <- if (length(bias)) paste0('<p class="metaui-note metaui-bias-notes">', paste(bias, collapse = " "), "</p>")
+  notes <- if (length(warned)) paste0('<ol class="metaui-warnings">', paste0("<li>", esc(ifelse(warned %in% first & has_note, paste0(table$Model[warned], " (", primary_note, ")"), table$Model[warned])), ": ", esc(note_text[warned]), "</li>", collapse = ""), "</ol>")
+  paste0('<table class="table metaui-estimates metaui-models metaui-custom"><thead><tr data-head="Model, estimate [', interval_head, ']"><th>Model</th><th class="num">Estimate</th><th class="num">',
+    interval_head, '</th><th class="num metaui-k" title="Number of effects or studies the model uses; trim-and-fill counts observed studies, not imputed ones."><i>k</i></th><th></th><th class="metaui-track-cell">', metaUI_track_axis(scale, axis_title), "</th></tr></thead><tbody>",
+    paste(rows, collapse = ""), '</tbody><tfoot class="metaui-phone-axis"><tr><td colspan="5"></td><td class="metaui-track-cell">', metaUI_track_axis(scale, axis_title), "</td></tr></tfoot></table>", others, bias, notes)
+}
+
+# The forest plot as a table: the same drawn axis, with exact values beside each interval,
+# effects grouped under their study, and marker area following precision.
+# What tells a study's effects apart: the categorical filters that differ within it.
+metaUI_effect_details <- function(df) {
+  cols <- names(df)[startsWith(names(df), "metaUI__filter_") & vapply(df, is.factor, logical(1))]
+  out <- character(nrow(df))
+  for (group in split(seq_len(nrow(df)), as.character(df$metaUI__study_id))) for (col in cols) {
+    values <- as.character(df[[col]][group])
+    if (length(unique(values)) > 1L) out[group] <- paste0(out[group], ifelse(nzchar(out[group]), ", ", ""), ifelse(is.na(values), "(Missing)", values))
+  }
+  stats::setNames(out, paste(df$metaUI__study_id, df$metaUI__effect_id))
+}
+
+# Only one page of studies is drawn and sent; sorting and paging come back to the server.
+# A study sorts by its combined effect, or by its one effect: "estimate" puts the largest first,
+# "estimate_low" the smallest.
+metaUI_forest_sorted <- function(groups, starts, effects, studies, sort) {
+  if (!sort %in% c("estimate", "estimate_low")) return(seq_along(starts))
+  estimate <- ifelse(groups$lengths > 1L, studies$es[match(groups$values, studies$study)], effects$es[starts])
+  order(if (sort == "estimate") -estimate else estimate, seq_along(starts))
+}
+# The studies in the order the forest plot pages through them.
+metaUI_forest_order <- function(rows, studies = NULL, sort = "name") {
+  effects <- rows[rows$kind == "Selected effect", , drop = FALSE]
+  groups <- rle(as.character(effects$study))
+  ends <- cumsum(groups$lengths); starts <- ends - groups$lengths + 1L
+  groups$values[metaUI_forest_sorted(groups, starts, effects, studies, sort)]
+}
+
+# found: a study the visitor searched for, marked so that it stands out on its page.
+metaUI_forest_html <- function(rows, axis_title, studies = NULL, details = NULL, page = 1L, sort = "name", page_size = 50L, found = NULL, ratio = FALSE, primary_model = NULL, primary_note = NULL) {
+  fmt <- function(x, digits = 2L) metaUI_minus(formatC(x, format = "f", digits = digits))
+  esc <- function(x) htmltools::htmlEscape(as.character(x))
+  has_note <- !is.null(primary_model) && !is.null(primary_note) && length(primary_note) == 1L && !is.na(primary_note) && nzchar(primary_note)
+  summary_note <- function(name) if (has_note && identical(as.character(name), primary_model)) paste0(' <span class="metaui-primary-note">(', esc(primary_note), ")</span>") else ""
+  # Combined rows count too: correlated weights can put them beyond their effects.
+  scale <- metaUI_track_scale(c(rows$es, rows$LCL, rows$UCL, studies$es, studies$LCL, studies$UCL), ratio)
+  summaries <- rows[rows$kind == "Model summary", , drop = FALSE]
+  # A custom or Bayesian summary may not be a confidence interval, so it must not be called one.
+  types <- attr(rows, "interval_types")
+  other_type <- function(label) { type <- unname(types[as.character(label)]); if (length(type) && !is.na(type) && !grepl("^Confidence", type)) type else "" }
+  interval_head <- if (any(nzchar(vapply(summaries$label, other_type, character(1))))) "95% interval" else "95% CI"
+  effects <- rows[rows$kind == "Selected effect", , drop = FALSE]
+  ref <- if (nrow(summaries)) summaries$es[1] else NULL
+  # Marker size follows precision: interval width on the drawn (log, for ratios) scale.
+  span <- function(lcl, ucl) if (ratio) log(ucl) - log(lcl) else ucl - lcl
+  # Truncated intervals (correlations on r) carry their computed width, so that size still follows precision.
+  width <- if (is.null(effects$computed_width)) span(effects$LCL, effects$UCL) else effects$computed_width
+  size <- pmin(13, pmax(6, 7 * stats::median(width) / width))
+  # Only model summaries are narrow enough to need more decimals; study rows stay aligned.
+  values <- function(row, digits = 2L) {
+    paste0('<td class="num">', fmt(row$es, digits), '</td><td class="num">[', fmt(row$LCL, digits), ", ", fmt(row$UCL, digits), "]</td>")
+  }
+  grid <- paste0('<td class="metaui-track-cell">', metaUI_track_row(scale, NA_real_, NA_real_, NA_real_, ref = ref), "</td>")
+  summary_rows <- if (nrow(summaries)) paste(vapply(seq_len(nrow(summaries)), function(i) paste0('<tr class="metaui-primary-row"><td>', esc(summaries$label[i]), summary_note(summaries$label[i]), if (nzchar(other_type(summaries$label[i]))) paste0('<span class="metaui-row-note">', esc(other_type(summaries$label[i])), "</span>"), "</td>", values(summaries[i, ], metaUI_digits(summaries$LCL[i], summaries$UCL[i])),
+    '<td class="metaui-track-cell">', metaUI_track_row(scale, summaries$es[i], summaries$LCL[i], summaries$UCL[i], ref = ref, diamond = TRUE), "</td></tr>"), character(1)), collapse = "")
+  groups <- rle(as.character(effects$study))
+  ends <- cumsum(groups$lengths); starts <- ends - groups$lengths + 1L
+  if (is.null(studies)) studies <- data.frame(study = character(), es = numeric(), LCL = numeric(), UCL = numeric())
+  study_size <- pmin(13, pmax(6, 7 * stats::median(width) / if (is.null(studies$computed_width)) span(studies$LCL, studies$UCL) else studies$computed_width))
+  shown <- metaUI_forest_sorted(groups, starts, effects, studies, sort)
+  pages <- max(1L, ceiling(length(shown) / page_size))
+  page <- suppressWarnings(as.integer(page))
+  page <- if (length(page) == 1L && !is.na(page)) max(1L, min(page, pages)) else 1L
+  from <- (page - 1L) * page_size + 1L; to <- min(page * page_size, length(shown))
+  study_rows <- vapply(shown[seq(from, length.out = max(0L, to - from + 1L))], function(s) {
+    index <- starts[s]:ends[s]
+    one <- function(i, label, class) paste0('<tr class="', class, '" data-es="', effects$es[i], '"><td>', label, "</td>", values(effects[i, ]),
+      '<td class="metaui-track-cell">', metaUI_track_row(scale, effects$es[i], effects$LCL[i], effects$UCL[i], size = size[i], ref = ref), "</td></tr>")
+    name <- groups$values[s]
+    mark <- if (identical(name, found)) " metaui-found" else ""
+    if (length(index) == 1L) return(one(index, esc(name), paste0("metaui-forest-single", mark)))
+    labels <- substring(effects$label[index], nchar(name) + 3L)
+    # Several effects: one combined row, which opens to show them (metaui.js).
+    combined <- match(name, studies$study)
+    head <- paste0('<button type="button" class="metaui-forest-toggle" aria-expanded="false">', esc(name), ' <span class="metaui-forest-count">\u00b7 ', length(index), "\u00a0effects</span></button>")
+    paste0(if (is.na(combined)) paste0('<tr class="metaui-forest-study', mark, '"><td colspan="3">', head, "</td>", grid, "</tr>")
+      else paste0('<tr class="metaui-forest-study', mark, '" data-es="', studies$es[combined], '"><td>', head, "</td>", values(studies[combined, ]), '<td class="metaui-track-cell">',
+        metaUI_track_row(scale, studies$es[combined], studies$LCL[combined], studies$UCL[combined], size = study_size[combined], ref = ref, combined = TRUE), "</td></tr>"),
+      paste(vapply(seq_along(index), function(j) {
+        detail <- if (is.null(details)) "" else details[paste(effects$study[index[j]], effects$effect_id[index[j]])]
+        one(index[j], paste0("Effect ", esc(labels[j]), if (!is.na(detail) && nzchar(detail)) paste0(' <span class="metaui-forest-count">', esc(detail), "</span>")), "metaui-forest-effect metaui-forest-closed")
+      }, character(1)), collapse = ""))
+  }, character(1))
+  # A menu of pages goes straight to any page; the count says which studies it holds.
+  pager <- if (pages > 1L) paste0('<p class="metaui-note metaui-key metaui-forest-controls metaui-forest-pager"><button type="button" class="metaui-forest-prev" data-page="', page - 1L, '"', if (page == 1L) " disabled", '>Previous</button>',
+    '<button type="button" class="metaui-forest-next" data-page="', page + 1L, '"', if (page == pages) " disabled", '>Next</button>',
+    '<label class="metaui-forest-jump">Page <select class="metaui-forest-page">', paste0('<option value="', seq_len(pages), '"', ifelse(seq_len(pages) == page, " selected", ""), ">", seq_len(pages), "</option>", collapse = ""),
+    "</select> of ", pages, '</label><span class="metaui-forest-status" aria-live="polite">Studies ', from, "\u2013", to, " of ", length(shown), "</span></p>") else ""
+  paste0('<p class="metaui-note metaui-key metaui-forest-key"><span><i class="metaui-glyph metaui-glyph-dot"></i>One effect; larger is more precise</span>',
+    if (any(groups$lengths > 1L)) '<span><i class="metaui-glyph metaui-glyph-square"></i>A study\'s effects combined</span>',
+    '<span><i class="metaui-glyph metaui-glyph-diamond"></i>Model summary; its width is the ', interval_head, '</span>',
+    if (!is.null(ref)) paste0('<span><i class="metaui-glyph metaui-glyph-dash"></i>', esc(summaries$label[1]), summary_note(summaries$label[1]), ", ", fmt(ref, metaUI_digits(summaries$LCL[1], summaries$UCL[1])), "</span>"), "</p>",
+    '<p class="metaui-note metaui-key metaui-forest-controls">',
+    if (any(groups$lengths > 1L)) metaUI_switch("Effects within studies", "metaui-forest-all", c(studies = "hidden", effects = "shown"), "studies"),
+    metaUI_switch("Order by", "metaui-forest-sort", c(name = "study", estimate = "largest", estimate_low = "smallest"), if (sort %in% c("estimate", "estimate_low")) sort else "name"), "</p>", pager,
+    '<table class="table metaui-estimates metaui-forest metaui-custom"><thead><tr data-head="Study, estimate [', interval_head, ']"><th>Study</th><th class="num">Estimate</th><th class="num">', interval_head, '</th><th class="metaui-track-cell">',
+    metaUI_track_axis(scale, axis_title), "</th></tr></thead><tbody>", summary_rows, paste(study_rows, collapse = ""),
+    '</tbody><tfoot><tr><td colspan="3"></td><td class="metaui-track-cell">', metaUI_track_axis(scale, axis_title), "</td></tr></tfoot></table>", pager)
+}
+
+# Category counts with bars in the table, including levels the selection leaves empty.
+metaUI_bars_html <- function(counts, name) {
+  other <- attr(counts, "other_levels")
+  # Levels without selected effects are counted in one line instead of listed.
+  empty <- sum(counts$Count == 0)
+  counts <- counts[counts$Count > 0, , drop = FALSE]
+  counts <- counts[order(as.character(counts[[name]]) == "(Missing)"), , drop = FALSE]
+  levels <- as.character(counts[[name]])
+  bucket <- levels == ".metaUI_other"
+  levels[bucket] <- paste(length(other), "further categories")
+  largest <- max(counts$Count, 1)
+  rows <- sprintf('<tr%s><td>%s</td><td class="num">%s</td><td class="num">%s</td><td class="metaui-bar-cell" aria-hidden="true"><span class="metaui-bar" style="width:%s%%"></span></td></tr>',
+    ifelse(counts$Count == 0, ' class="metaui-zero"', ifelse(levels == "(Missing)", ' class="metaui-missing"', "")), htmltools::htmlEscape(levels), format(counts$Count, big.mark = ","),
+    sprintf("%.1f%%", 100 * counts$Count / max(sum(counts$Count), 1)), round(100 * counts$Count / largest, 1))
+  paste0('<table class="table metaui-bars metaui-custom"><thead><tr><th><span class="sr-only">', htmltools::htmlEscape(name),
+    '</span></th><th class="num">Effects</th><th class="num">Share</th><th class="metaui-bar-cell"></th></tr></thead><tbody>', paste(rows, collapse = ""), "</tbody></table>",
+    if (any(bucket)) paste0('<details class="metaui-help metaui-other-levels"><summary>The ', length(other), " further categories</summary><p>", htmltools::htmlEscape(paste(other, collapse = ", ")), "</p></details>"),
+    if (empty) paste0('<p class="metaui-note">', empty, if (empty == 1L) " category has" else " categories have", " no selected effects.</p>"))
+}
+
+# The effects that enter a moderator test: those with a value, leaving out a kept (Missing) category.
+metaUI_moderator_rows <- function(df, moderator) {
+  x <- df[[moderator]]
+  keep <- !is.na(x) & !(as.character(x) %in% "(Missing)")
+  df <- df[keep, , drop = FALSE]
+  if (is.factor(df[[moderator]])) df[[moderator]] <- droplevels(df[[moderator]])
+  df
+}
+
+# Moderator tests ---------------------------------------------------------------
+# The moderator is added to the primary model where that is an effect-level metafor::rma.mv model,
+# so that the test keeps its dependence structure (a CHE model's within-study correlation, say);
+# otherwise to the default multilevel model. Either way, tests and intervals are cluster-robust by
+# study (CR2 with small-sample degrees of freedom, clubSandwich), so they allow for dependent
+# effects even where the working model gets the dependence wrong.
+metaUI_call_name <- function(e) {
+  if (!is.call(e)) return("")
+  f <- e[[1]]
+  if (is.name(f)) as.character(f) else if (is.call(f) && as.character(f[[1]]) %in% c("::", ":::")) as.character(f[[3]]) else ""
+}
+
+metaUI_default_moderator_call <- quote(metafor::rma.mv(metaUI__effect_size, V = metaUI_che_vcov(df),
+  random = ~ 1 | metaUI__study_id/metaUI__effect_id, data = df, test = "t", dfs = "contain", method = "REML", sparse = nrow(df) > 250))
+
+# Model code with the moderator added to its one rma.mv call (a final robust() is dropped, as
+# robust inference is added afterwards); NULL when the code has no single such call to extend.
+metaUI_moderator_code <- function(code, mods, control = NULL) {
+  expr <- tryCatch(parse(text = code), error = function(e) NULL)
+  if (is.null(expr) || !length(expr)) return(NULL)
+  found <- 0L
+  walk <- function(e) {
+    if (!is.call(e)) return(e)
+    if (metaUI_call_name(e) == "rma.mv") { found <<- found + 1L; e$mods <- mods; if (!is.null(control)) e$control <- control; return(e) }
+    for (i in seq_along(e)[-1]) if (!is.null(e[[i]])) e[[i]] <- walk(e[[i]])
+    e
+  }
+  strip <- function(e) {
+    if (metaUI_call_name(e) == "{") { e[[length(e)]] <- strip(e[[length(e)]]); e }
+    else if (metaUI_call_name(e) == "robust") e[[2]] else e
+  }
+  expr[[length(expr)]] <- strip(expr[[length(expr)]])
+  for (i in seq_along(expr)) expr[[i]] <- walk(expr[[i]])
+  if (found == 1L) expr else NULL
+}
+
+# primary: list(name, code) of the authors' primary model, or NULL. start: variance components (sigma2) of
+# the model without the moderator, used as starting values, which saves about a quarter of the fitting time
+# on large data and reaches the same optimum. Returns the fitted model, which model it extends, how inference
+# was made ("knha", "robust" or "model"), whether there is an overall test and why not where that is known,
+# and, for a categorical moderator, its levels (estimate, interval, small-sample df, number of studies).
+metaUI_moderator_fit <- function(df, moderator, primary = NULL, correlation = .6, start = NULL) {
+  # Treatment coding, as metaUI_moderator_levels() assumes: an ordered factor would otherwise get
+  # polynomial contrasts. The level order is kept.
+  categorical <- is.factor(df[[moderator]])
+  if (categorical) {
+    df[[moderator]] <- factor(droplevels(df[[moderator]]), ordered = FALSE)
+    # Set on the factor itself, so that a session's options(contrasts = ...) cannot change the coding.
+    if (nlevels(df[[moderator]]) > 1L) stats::contrasts(df[[moderator]]) <- stats::contr.treatment(nlevels(df[[moderator]]))
+  }
+  mods <- stats::as.formula(paste0("~`", moderator, "`"))
+  studies <- if (categorical) vapply(split(df$metaUI__study_id, df[[moderator]]), function(x) length(unique(x)), integer(1)) else NULL
+  # One effect per study: clustering by study protects against nothing, and cluster-robust intervals are
+  # unstable in small categories, so the moderator is added to the random-effects model with the
+  # Hartung-Knapp adjustment, the inference the Summary uses.
+  if (!anyDuplicated(df$metaUI__study_id)) {
+    model <- NULL
+    for (control in list(list(), list(stepadj = .5, maxiter = 1000))) {
+      model <- tryCatch(suppressWarnings(metafor::rma.uni(df$metaUI__effect_size, df$metaUI__variance, mods = mods, data = df, method = "REML", test = "knha", control = control)),
+        error = function(e) NULL)
+      if (!is.null(model)) break
+    }
+    if (is.null(model)) stop("The random-effects model with the moderator could not be fitted.")
+    if (model$k - model$p < 1L) stop("Too few studies for the number of categories.")
+    levels <- if (categorical) cbind(metaUI_moderator_levels(model, levels(df[[moderator]])), df = model$k - model$p, studies = unname(studies))
+    return(list(model = model, working = "random", method = "knha", robust = FALSE, omnibus = TRUE, reason = NULL, levels = levels))
+  }
+  env <- new.env(parent = environment(metaUI_moderator_fit))
+  env$df <- df
+  attr(env$df, "metaUI_correlation") <- correlation
+  model <- NULL
+  working <- "default"
+  # A variance component at zero can stop the default optimizer short; more iterations, then
+  # another optimizer, usually reach the same optimum.
+  controls <- list(NULL, list(iter.max = 1000, rel.tol = 1e-8), list(optimizer = "BFGS"))
+  if (length(start) && all(is.finite(start))) controls <- c(list(list(sigma2.init = pmax(start, 1e-6))), controls)
+  if (!is.null(primary)) {
+    if (identical(primary$code, metaUI_code_multilevel)) working <- "primary" else {
+      for (control in controls) {
+        expr <- metaUI_moderator_code(primary$code, mods, control)
+        if (is.null(expr)) break
+        model <- tryCatch(suppressWarnings(eval(expr, env)), error = function(e) NULL)
+        if (!is.null(model)) break
+      }
+      if (inherits(model, "rma.mv") && model$k == nrow(df) && NCOL(model$X) > 1L) working <- "primary" else model <- NULL
+    }
+  }
+  if (is.null(model)) for (i in seq_along(controls)) {
+    call <- metaUI_default_moderator_call
+    call$mods <- mods
+    if (!is.null(controls[[i]])) call$control <- controls[[i]]
+    model <- tryCatch(eval(call, env), error = function(e) if (i == length(controls)) stop(e) else NULL)
+    if (!is.null(model)) break
+  }
+  # Level estimates and intervals: CR2 with Satterthwaite df. The overall test is clubSandwich's HTZ
+  # test, computed by metaUI_moderator_omnibus() because clubSandwich's own route builds a
+  # q x q x studies x studies array (over 3 GB and many minutes for 33 categories on 2,628 effects).
+  # The cheap robust() Wald test only fills the object's slots until it is replaced.
+  robust <- tryCatch(suppressWarnings(metafor::robust(model, cluster = df$metaUI__study_id, clubSandwich = TRUE, wald_test = "Naive-Fp")),
+    error = function(e) NULL)
+  # CR2 needs more studies than coefficients; with fewer its covariance is singular, and some intervals
+  # come out NaN or meaninglessly narrow. The model-based covariance is then used, and the tab says so.
+  # For a numeric moderator the CR2 covariance must also be nonsingular, judged on the correlation scale so
+  # that coefficients on large scales (years) do not count. Categorical moderators are left to the handling
+  # of single-study categories below, whose zero robust variances make the full covariance singular.
+  valid <- function(v) all(is.finite(v)) && all(diag(v) > 0) &&
+    { e <- eigen(stats::cov2cor(v), symmetric = TRUE, only.values = TRUE)$values; min(e) > max(e) * 1e-10 }
+  if (!is.null(robust) && (length(unique(df$metaUI__study_id[model$not.na])) <= NCOL(model$X) || (!categorical && !valid(robust$vb)))) robust <- NULL
+  if (is.null(robust)) {
+    levels <- if (categorical) cbind(metaUI_moderator_levels(model, levels(df[[moderator]])), df = NA_real_, studies = unname(studies))
+    return(list(model = model, working = working, method = "model", robust = FALSE, omnibus = TRUE, reason = NULL, levels = levels))
+  }
+  cluster <- df$metaUI__study_id[model$not.na]
+  vcov <- tryCatch(clubSandwich::vcovCR(model, cluster = cluster, type = "CR2"), error = function(e) NULL)
+  q <- NCOL(model$X) - 1L
+  levels <- NULL
+  constraints <- NULL
+  reason <- NULL
+  if (categorical) {
+    # Each level's estimate with its own small-sample df (the same intervals as predict() on the robust fit).
+    L <- cbind(1, rbind(rep(0, q), diag(q)))
+    lc <- if (is.null(vcov)) NULL else tryCatch(as.data.frame(clubSandwich::linear_contrast(model, vcov = vcov, contrasts = L, test = "Satterthwaite")), error = function(e) NULL)
+    levels <- if (is.null(lc)) cbind(metaUI_moderator_levels(robust, levels(df[[moderator]])), df = NA_real_, studies = unname(studies)) else
+      data.frame(level = levels(df[[moderator]]), b = lc$Est, ci.lb = lc$CI_L, ci.ub = lc$CI_U, df = lc$df, studies = unname(studies))
+    # A category with one study has a cluster-robust variance of zero by construction, which would let it
+    # dominate the overall test; the test compares the categories with at least two studies.
+    multi <- which(studies >= 2L)
+    if (length(multi) < 2L) reason <- "fewer than two categories hold at least two studies" else
+      if (length(multi) < length(studies)) constraints <- L[multi[-1L], , drop = FALSE] - L[rep(multi[1L], length(multi) - 1L), , drop = FALSE]
+  }
+  if (is.null(reason) && !is.null(vcov)) {
+    # With very few studies the CR2 pieces can be NaN; the test is then dropped (non-finite p) without console noise.
+    test <- if (is.null(model$W)) tryCatch(suppressWarnings(metaUI_moderator_omnibus(model, cluster, constraints = constraints, vcov = vcov)), error = function(e) NULL) else {
+      # Custom weights (an author's W): the fast route assumes inverse-variance weights, so clubSandwich's own
+      # HTZ test is used where its q x q x studies x studies array stays small (about 70 MB at most).
+      if (q * length(unique(cluster)) <= 3000L) tryCatch({
+        w <- clubSandwich::Wald_test(model, if (is.null(constraints)) clubSandwich::constrain_zero(seq_len(q) + 1L) else constraints,
+          vcov = vcov, test = "HTZ")
+        data.frame(statistic = w$Fstat, df_num = w$df_num, df_denom = w$df_denom, p_value = w$p_val)
+      }, error = function(e) NULL) else {
+        reason <- "the primary model uses its own weights, and with this many categories and studies the overall test would need too much memory"
+        NULL
+      }
+    }
+  } else test <- NULL
+  omnibus <- !is.null(test) && is.finite(test$p_value)
+  if (omnibus) {
+    robust$QM <- test$statistic
+    robust$QMdf <- c(test$df_num, test$df_denom)
+    robust$QMp <- test$p_value
+  }
+  list(model = robust, working = working, method = "robust", robust = TRUE, omnibus = omnibus, reason = reason, levels = levels)
+}
+
+# clubSandwich's HTZ Wald test (CR2, Tipton & Pustejovsky 2015, doi:10.3102/1076998615606099) of all
+# non-intercept coefficients of an inverse-variance weighted rma.mv fit (not its robust() version).
+# The same statistic and df as clubSandwich::Wald_test(test = "HTZ"), with the variance sum taken by
+# small matrix contractions instead of a q x q x studies x studies array; checked to agree within 1e-8.
+metaUI_moderator_omnibus <- function(model, cluster, constraints = NULL, vcov = NULL) {
+  if (is.null(vcov)) vcov <- clubSandwich::vcovCR(model, cluster = cluster, type = "CR2")
+  if (!inherits(vcov, "clubSandwich") || attr(vcov, "type") != "CR2") stop("Need CR2 vcovCR object.")
+  beta <- as.numeric(stats::coef(model))
+  p <- length(beta)
+  if (is.null(constraints)) constraints <- diag(p)[-1L, , drop = FALSE]
+  C <- as.matrix(constraints)
+  q <- nrow(C)
+  if (!q || ncol(C) != p || anyNA(beta) || qr(C)$rank != q) stop("Invalid constraints or aliased coefficients.")
+  if (!inherits(model, "rma.mv") || inherits(model, "robust.rma") || !is.null(model$W))
+    stop("Supply the original rma.mv fit with default inverse-variance weights.")
+  if (!isTRUE(attr(vcov, "inverse_var"))) stop("Custom working targets are unsupported.")
+  cl <- attr(vcov, "cluster")
+  if (length(cluster) != nrow(model$X) || anyNA(cluster) || !identical(as.integer(factor(cluster)), as.integer(cl)))
+    stop("cluster must match model rows and CR2 clusters, without missing values.")
+  M <- attr(vcov, "bread") / attr(vcov, "v_scale")
+  E <- Map(function(e, a) M %*% e %*% a, attr(vcov, "est_mats"), attr(vcov, "adjustments"))
+  U <- lapply(split(seq_len(nrow(model$X)), cl), function(i) model$X[i, , drop = FALSE])
+  G <- Map(function(e, theta) C %*% e %*% t(chol(theta)), E, attr(vcov, "target"))
+  L <- t(chol(M))
+  H <- Map(function(e, x) C %*% e %*% x %*% L, E, U)
+  D <- lapply(G, tcrossprod)
+  Omega <- Reduce("+", D) - Reduce("+", lapply(H, tcrossprod))
+  eig <- eigen((Omega + t(Omega)) / 2, symmetric = TRUE)
+  if (min(eig$values) <= max(eig$values) * 1e-10) stop("Working covariance is singular or ill-conditioned.")
+  A <- (eig$vectors * rep(1 / sqrt(eig$values), each = q)) %*% t(eig$vectors)
+  H <- lapply(H, function(h) A %*% h)
+  D <- lapply(D, function(d) A %*% d %*% A)
+  # K[s, a, t, b] = sum over studies of H_i[s, a] H_i[t, b]
+  K <- tcrossprod(vapply(H, as.numeric, numeric(q * p)))
+  dim(K) <- c(q, p, q, p)
+  total <- sum(K * aperm(K, c(3, 2, 1, 4))) + sum(K^2)
+  for (i in seq_along(H)) {
+    HH <- tcrossprod(H[[i]])
+    Di <- D[[i]]
+    total <- total + sum(Di * t(Di)) - 2 * sum(Di * t(HH)) + sum(diag(Di))^2 - 2 * sum(diag(Di)) * sum(diag(HH))
+  }
+  if (!is.finite(total) || total <= 0) stop("HTZ variance calculation is degenerate.")
+  nu <- q * (q + 1) / total
+  df <- nu - q + 1
+  b <- drop(C %*% beta)
+  S <- C %*% vcov %*% t(C)
+  if (rcond(S) < 1e-12) stop("Robust covariance is singular or ill-conditioned.")
+  Q <- drop(crossprod(b, solve(S, b)))
+  statistic <- max(df / nu, 0) * Q / q
+  data.frame(statistic = statistic, df_num = q, df_denom = df,
+    p_value = if (df > 0) stats::pf(statistic, q, df, lower.tail = FALSE) else NA_real_)
+}
+
+# Estimate and interval of each level of a categorical moderator, from the model with an intercept.
+metaUI_moderator_levels <- function(model, levels) {
+  if (NCOL(model$X) != length(levels)) stop("Moderator levels and model coefficients do not match.")
+  newmods <- rbind(rep(0, length(levels) - 1L), diag(length(levels) - 1L))
+  pred <- as.data.frame(stats::predict(model, newmods = newmods))
+  data.frame(level = levels, b = pred$pred, ci.lb = pred$ci.lb, ci.ub = pred$ci.ub)
+}
+
+# Moderator levels on the same drawn axis; the dots are the selected effects themselves.
+# Without the individual effects, the axis fits the level estimates and their intervals; with
+# them, it covers every effect, which can leave narrow intervals as slivers.
+# A level without an interval (a single study, where a cluster-robust interval does not exist) shows its
+# estimate as a point and "too few studies" in place of the interval.
+metaUI_moderator_html <- function(levels, estimate, lcl, ucl, k, effects, values, labels, axis_title, ref = NULL, se = NULL, show_effects = TRUE, keep_order = FALSE, ref_label = "Random-Effects Multilevel Model", ratio = FALSE) {
+  no_ci <- !is.finite(lcl) | !is.finite(ucl)
+  lcl[no_ci] <- NA_real_; ucl[no_ci] <- NA_real_
+  digits <- metaUI_digits(lcl, ucl)
+  fmt <- function(x) metaUI_minus(formatC(x, format = "f", digits = digits))
+  scale <- metaUI_track_scale(c(estimate, lcl[!no_ci], ucl[!no_ci], ref, if (show_effects) values), ratio)
+  # Largest estimate first, unless the author ordered the levels (metaUI_author_order); a missing-data level stays at the end.
+  order <- order(levels == "(Missing)", if (keep_order) seq_along(levels) else -estimate)
+  # Dots follow precision, as in the numeric moderator's plot.
+  sizes <- if (is.null(se)) NULL else pmin(6.5, pmax(4, 4.5 * stats::median(se, na.rm = TRUE) / se))
+  rows <- vapply(order, function(i) {
+    level <- as.character(effects) == as.character(levels[i])
+    level[is.na(level)] <- FALSE
+    paste0("<tr><td>", htmltools::htmlEscape(levels[i]), '</td><td class="num">', fmt(estimate[i]),
+      '</td><td class="num">', if (no_ci[i]) '<span class="metaui-no-ci">too few studies</span>' else paste0("[", fmt(lcl[i]), ", ", fmt(ucl[i]), "]"),
+      '</td><td class="num metaui-k">', format(k[i], big.mark = ","), '</td><td class="metaui-track-cell">',
+      sub("metaui-track-point\"", if (no_ci[i]) "metaui-track-point metaui-track-bare\"" else "metaui-track-point\"",
+        metaUI_track_row(scale, estimate[i], lcl[i], ucl[i], dots = if (show_effects) values[level], dot_labels = if (show_effects) labels[level], ref = ref, dot_sizes = if (show_effects) sizes[level], diamond = TRUE,
+          hollow = isTRUE(lcl[i] <= scale$null && ucl[i] >= scale$null)), fixed = TRUE), "</td></tr>")
+  }, character(1))
+  paste0('<p class="metaui-note metaui-key metaui-forest-controls">',
+    metaUI_switch("Individual effects", "metaui-moderator-effects", c(hide = "hidden", show = "shown"), if (show_effects) "show" else "hide"), "</p>",
+    '<table class="table metaui-estimates metaui-moderators', if (!show_effects) " metaui-moderators-plain", ' metaui-custom"><thead><tr data-head="Level, estimate [95% CI]"><th>Level</th><th class="num">Estimate</th><th class="num">95% CI</th><th class="num metaui-k"><i>k</i></th><th class="metaui-track-cell">',
+    metaUI_track_axis(scale, axis_title), "</th></tr></thead><tbody>", paste(rows, collapse = ""), "</tbody></table>",
+    '<p class="metaui-note metaui-key">Diamonds: level estimates from the moderator model named above; each spans its 95% CI, and is filled where the CI excludes ', if (ratio) "1" else "zero", ', outlined where it includes it.',
+    if (any(no_ci)) " Small grey outlined diamonds: estimates of levels without an interval.",
+    if (show_effects) '<span class="metaui-dots-note"> Grey dots beneath: selected effects, larger when more precise, stacked only so that none hides another.</span>',
+    if (!is.null(ref)) paste0(" Dashed line: overall estimate of the ", htmltools::htmlEscape(ref_label), ", as on the Summary (", fmt(ref), ")."),
+    if (show_effects) '<span class="metaui-hist-note" hidden> Levels with many effects show bars instead of dots: the number of effects in each range (tallest bar: <span class="metaui-hist-max"></span> effects).</span>',
+    "</p>")
+}
+
+# Duval-Tweedie L0, adapted from meta 8.5.0 trimfill.meta and estimate.missing
+# (Guido Schwarzer et al., GPL >= 2). Common-effect trimming, average-rank ties,
+# floor(L0 + .5), and return the current solution after 50 iterations.
+# Estimation uses metafor; the rank/trim iteration stays explicit.
+metaUI_trimfill <- function(df, control = list(), n.iter.max = 50L) {
+  y <- df$metaUI__effect_size; se <- df$metaUI__se
+  # Keep meta's initial ML fit so its warnings and failures are also reported.
+  initial <- metaUI_univariate(y, se, control = control)
+  keep <- !is.na(y) & !is.na(se)
+  if (any(!keep)) warning(sum(!keep), " observation(s) dropped due to missing values")
+  y <- y[keep]; se <- se[keep]; k <- length(y)
+  if (k <= 2L) {
+    warning("Minimal number of three studies for trim-and-fill method")
+    return(NULL)
+  }
+  left <- sign(metaUI_egger(y, se)$estimate[1]) == 1
+  if (!left) y <- -y
+  ord <- order(y); y <- y[ord]; se <- se[ord]
+  centre <- stats::weighted.mean(y, 1 / se^2)
+  k0 <- 0L; last <- -1L; iteration <- 0L
+  while (last != k0 && k0 <= k - 1L && iteration < n.iter.max) {
+    iteration <- iteration + 1L; last <- k0
+    sel <- seq_len(k - k0)
+    centre <- stats::weighted.mean(y[sel], 1 / se[sel]^2)
+    ranks <- rank(abs(y - centre)) * sign(y - centre)
+    l0 <- (4 * sum(ranks[ranks > 0]) - k * (k + 1)) / (2 * k - 1)
+    k0 <- floor(max(0, l0 + .5))
+  }
+  k0 <- min(k0, k - 1L)
+  filled <- if (k0 > 0L) seq.int(k - k0 + 1L, k) else integer()
+  yy <- c(y[order(ord)], 2 * centre - y[filled])
+  ss <- c(se[order(ord)], se[filled])
+  if (!left) yy <- -yy
+  fit <- metaUI_univariate(yy, ss, control = control)
+  fit$k0 <- k0; fit$left <- unname(left); fit$n.iter <- iteration
+  fit$unfilled <- as.numeric(initial$b)
+  fit
+}
+
+# P-uniform* reports only a 95% profile-likelihood interval. This repeats its profile
+# (the same likelihood and significance threshold, alpha = .05 two-sided) at another level.
+metaUI_puni_star_interval <- function(mod, df, level = .90, alpha = .05) {
+  ml_star <- utils::getFromNamespace("ml_star", "puniform")
+  ml_star_tau <- utils::getFromNamespace("ml_star_tau", "puniform")
+  yi <- df$metaUI__effect_size; vi <- df$metaUI__variance
+  ycv <- stats::qnorm(alpha / 2, lower.tail = FALSE) * sqrt(vi)
+  ll <- stats::optim(c(mean(yi), stats::sd(yi)), ml_star, yi = yi, vi = vi, ycv = ycv, lower = c(-Inf, 0),
+    method = "L-BFGS-B", control = list(fnscale = -1, maxit = 300))$value
+  profile <- function(d) -2 * (stats::optimize(ml_star_tau, c(0, 2), d = d, yi = yi, vi = vi, ycv = ycv, maximum = TRUE)$objective - ll) -
+    stats::qchisq(level, 1)
+  c(stats::uniroot(profile, c(mod$est - 3, mod$est))$root, stats::uniroot(profile, c(mod$est, mod$est + 3))$root)
+}
+
+# Containment degrees of freedom: t tests count studies rather than effects, so that many effects
+# from few studies do not narrow the interval. Sparse matrices pay off only for larger data: up to
+# about 250 effects, dense fits were 2 to 10 times faster (native R and webR); at 2,600 effects,
+# sparse fits were 20 times faster. Estimates agree to 1e-9.
+# Correlated and hierarchical effects (CHE; Pustejovsky & Tipton, 2022): sampling errors of effects
+# from the same study correlate at the app's within-study correlation (metaUI_fit_models attaches
+# it), .6 if none, as for RVE and the study-level averages.
+metaUI_multilevel_fit <- function(df, rho = attr(df, "metaUI_correlation")) {
+  metafor::rma.mv(df$metaUI__effect_size, V = metaUI_che_vcov(df, rho),
+    random = ~ 1 | metaUI__study_id/metaUI__effect_id, data = df,
+    test = "t", dfs = "contain", method = "REML", sparse = nrow(df) > 250)
+}
+metaUI_che_vcov <- function(df, rho = attr(df, "metaUI_correlation")) {
+  metafor::vcalc(df$metaUI__variance, cluster = df$metaUI__study_id, obs = df$metaUI__effect_id,
+    rho = if (is.null(rho)) .6 else rho, sparse = nrow(df) > 250)
+}
+
+# The within-study correlation is the one declared for the app (metaUI_fit_models attaches it), .6 if none.
+metaUI_rve_fit <- function(df) {
+  # With one study robu() fails or gives a zero standard error, which would show as an interval of no width.
+  if (length(unique(df$metaUI__study_id)) < 2L) stop("Robust variance estimation needs at least two studies", call. = FALSE)
+  rho <- attr(df, "metaUI_correlation")
+  fit <- robumeta::robu(metaUI__effect_size ~ 1, data = df,
+    studynum = df$metaUI__study_id, var.eff.size = df$metaUI__variance,
+    rho = if (is.null(rho)) .6 else rho, small = TRUE)
+  # Tipton (2015): even corrected tests are unreliable below 4 small-sample degrees of freedom.
+  dfs <- as.numeric(fit$reg_table$dfs[1])
+  if (is.finite(dfs) && dfs < 4) warning("Small-sample degrees of freedom below 4 (df = ", formatC(dfs, format = "f", digits = 1), ")", call. = FALSE)
+  fit
+}
+
+# One cache per server session. Exact keys include all data attributes and model
+# code/configuration; no hash collisions, cross-user state, or unbounded history.
+metaUI_fit_cache <- function(max_entries = 3L, limit = 3L, seed = NULL) {
+  if (length(max_entries) != 1L || !is.numeric(max_entries) || !is.finite(max_entries) ||
+      max_entries < 0 || max_entries > limit || max_entries != as.integer(max_entries))
+    stop("fit_cache_entries must be an integer from 0 to ", limit, ".")
+  # The build's fit of the default selection (seed) answers even when the session keeps no fits of its own:
+  # every visitor opens on it anyway. Apps that must fit afresh are built with opening_results = FALSE.
+  entries <- if (is.null(seed)) list() else list(seed)
+  # The prediction level is fixed for an app, so it is not part of the key.
+  cached <- function(df, models, correlation = .6, aggregation = "unweighted", prediction_level = 95, progress = NULL) {
+    started <- proc.time()[["elapsed"]]
+    key <- list(data = df, models = models, correlation = correlation, aggregation = aggregation)
+    match <- which(vapply(entries, function(x) identical(x$key, key), logical(1)))
+    hit <- length(match) > 0L
+    if (hit) {
+      entry <- entries[[match[1]]]
+      entries <<- c(list(entry), entries[-match[1]])
+      result <- entry$value
+    } else {
+      result <- metaUI_fit_models(df, models, correlation, aggregation, prediction_level, progress = progress)
+      if (max_entries > 0L) entries <<- utils::head(c(list(list(key = key, value = result)), entries), max_entries)
+    }
+    result$table$cache_hit <- hit
+    result$cache_hit <- hit
+    result$calculation_seconds <- proc.time()[["elapsed"]] - started
+    result
+  }
+  attr(cached, "clear") <- function() entries <<- list()
+  cached
+}
+
+# Precomputed default analysis (opening_precompute() in the package). It answers for this
+# app only while the files that determine it are unchanged, and the R and model package
+# versions match the build machine; ui.R also sets the default filters, but the fit's cache
+# key already checks those, so only the shown HTML depends on it.
+metaUI_opening_files <- function(dir = ".") {
+  files <- c(setdiff(list.files(dir, pattern = "[.]R$"), "ui.R"), "dataset.rds")
+  packages <- c("metafor", "clubSandwich", "robumeta", "puniform", "weightr", "poibin")
+  versions <- vapply(packages, function(p) tryCatch(as.character(utils::packageVersion(p)), error = function(e) NA_character_), character(1))
+  c(unname(tools::md5sum(file.path(dir, files))), paste(R.version$major, R.version$minor, sep = "."), paste(packages, versions))
+}
+metaUI_opening_load <- function(dir = ".") {
+  path <- file.path(dir, "opening_results.rds")
+  if (!file.exists(path)) return(NULL)
+  saved <- tryCatch(readRDS(path), error = function(e) NULL)
+  if (is.null(saved) || !identical(saved$files, metaUI_opening_files(dir))) return(NULL)
+  if (!identical(saved$ui, unname(tools::md5sum(file.path(dir, "ui.R"))))) saved$html <- NULL
+  # The saved Summary has no author notes; preview_app() renders it afresh (the fits are still reused).
+  if (!is.null(getOption("metaUI.author"))) saved$html <- NULL
+  saved
+}
+
+metaUI_reuse_fit <- function(results, models, code, df, fallback) {
+  if (!identical(results$fit_data, df)) return(fallback())
+  idx <- which(models$code == code & !models$aggregated)
+  for (i in idx) if (!is.null(results$fits[[i]]) && results$table$status[i] == "ok" && !results$table$reflected[i]) return(results$fits[[i]])
+  fallback()
+}
+
+# Typical sampling variance (k - 1) / tr(P) of an intercept-only model whose sampling covariance V
+# is block-diagonal by study (metafor's I^2 for multilevel models); with independent sampling errors
+# this is Higgins & Thompson's (2002) value. Solved study by study, so it stays fast for large data.
+metaUI_typical_variance <- function(V, study) {
+  k <- NROW(V)
+  if (k < 2L || length(study) != k) return(NA_real_)
+  trace <- 0; s <- numeric(k)
+  for (idx in split(seq_len(k), as.character(study))) {
+    W <- solve(as.matrix(V[idx, idx, drop = FALSE]))
+    trace <- trace + sum(diag(W)); s[idx] <- rowSums(W)
+  }
+  (k - 1) / (trace - sum(s^2) / sum(s))
+}
+
+metaUI_heterogeneity <- function(mod, df) {
+  # Needs replication both between and within studies.
+  identified <- length(unique(df$metaUI__study_id)) > 1L && anyDuplicated(df$metaUI__study_id) > 0L
+  # A random-effects (rma.uni) fit has one variance, tau^2.
+  # It is all between-study variance.
+  sigma2 <- if (is.null(mod$sigma2)) mod$tau2 else mod$sigma2
+  single <- length(sigma2) == 1L
+  # I^2: the share of the variance of observed effects that is between true effects, against the "typical"
+  # sampling variance of Higgins & Thompson (2002, doi:10.1002/sim.1186); for multilevel models, per level
+  # as in Cheung (2014, doi:10.1037/a0032968). For rma.uni this equals metafor's I2.
+  # A CHE model's sampling errors correlate within studies, which the typical variance takes into account.
+  w <- 1 / df$metaUI__variance[is.finite(df$metaUI__variance) & df$metaUI__variance > 0]
+  typical <- if (!is.null(mod$typical)) mod$typical else if (!is.null(mod$V) && NROW(mod$V) == nrow(df))
+    metaUI_typical_variance(mod$V, df$metaUI__study_id) else if (length(w) > 1L) (length(w) - 1) * sum(w) / (sum(w)^2 - sum(w^2)) else NA_real_
+  share <- function(x) if (is.finite(x) && is.finite(typical)) 100 * x / (sum(sigma2) + typical) else NA_real_
+  data.frame(study_variance = if (single) sigma2 else if (identified) sigma2[1] else NA_real_,
+    effect_variance = if (identified && !single) sigma2[2] else NA_real_,
+    total_variance = sum(sigma2), Q = mod$QE, Q_p = mod$QEp,
+    I2 = share(sum(sigma2)), I2_study = if (identified && !single) share(sigma2[1]) else NA_real_,
+    I2_effect = if (identified && !single) share(sigma2[2]) else NA_real_,
+    components = if (single) "Between studies only (one effect per study)" else if (identified) "Study and within-study effects" else if (anyDuplicated(df$metaUI__study_id)) "Split not identified: only one study" else "Split not identified: one effect per study")
+}
+
+# Study-level aggregation for study-level models and combined forest rows.
+# "unweighted" (default): unweighted mean with correlated sampling variance
+# (Borenstein et al., 2009), matching metafor::aggregate.escalc(..., struct = "CS", weighted = FALSE).
+# "gls": inverse-covariance GLS average, matching
+# metafor::aggregate.escalc(..., struct = "CS", weighted = TRUE). Assumes zero within-study
+# true-effect heterogeneity; records negative-weight and out-of-range diagnostics as an attribute.
+# "first": first selected effect from each study.
+metaUI_aggregate <- function(df, correlation = .6, method = "unweighted") {
+  if (!is.numeric(correlation) || length(correlation) != 1L || !is.finite(correlation) ||
+      correlation < 0 || correlation >= 1) stop("Aggregation correlation must be in [0, 1).")
+  if (!is.character(method) || length(method) != 1L || is.na(method) ||
+      !method %in% c("unweighted", "gls", "first"))
+    stop("Unknown aggregation method. Use \"unweighted\", \"gls\", or \"first\".")
+  groups <- split(seq_len(nrow(df)), as.character(df$metaUI__study_id))
+  items <- lapply(names(groups), function(study) {
+    idx <- groups[[study]]
+    x <- df[idx, , drop = FALSE]
+    row <- x[1, , drop = FALSE]
+    info <- NULL
+    if (method == "unweighted") {
+      vi <- x$metaUI__variance
+      covariance <- tcrossprod(sqrt(vi)) * (correlation + diag(1 - correlation, length(vi)))
+      row$metaUI__effect_size <- mean(x$metaUI__effect_size)
+      row$metaUI__variance <- sum(covariance) / (length(vi)^2)
+      row$metaUI__se <- sqrt(row$metaUI__variance)
+      # Neither a p-value nor a total sample size can be inferred from effect aggregation.
+      row$metaUI__pvalue <- NA_real_
+      row$metaUI__N <- NA_real_
+    } else if (method == "gls") {
+      vi <- x$metaUI__variance
+      yi <- x$metaUI__effect_size
+      covariance <- tcrossprod(sqrt(vi)) * (correlation + diag(1 - correlation, length(vi)))
+      inverse <- chol2inv(chol(covariance))
+      denom <- sum(inverse)
+      row$metaUI__variance <- 1 / denom
+      row$metaUI__effect_size <- sum(inverse %*% yi) / denom
+      row$metaUI__se <- sqrt(row$metaUI__variance)
+      row$metaUI__pvalue <- NA_real_
+      row$metaUI__N <- NA_real_
+      if (length(vi) > 1L) {
+        weights <- rowSums(inverse) / denom
+        info <- list(
+          study = study,
+          neg = any(weights < -1e-12),
+          min_weight = min(weights),
+          oor = row$metaUI__effect_size < min(yi) - 1e-12 || row$metaUI__effect_size > max(yi) + 1e-12
+        )
+      }
+    }
+    list(row = row, info = info)
+  })
+  out <- dplyr::bind_rows(lapply(items, `[[`, "row"))
+  if (method == "gls") {
+    infos <- Filter(Negate(is.null), lapply(items, `[[`, "info"))
+    neg_infos <- Filter(function(z) isTRUE(z$neg), infos)
+    oor_infos <- Filter(function(z) isTRUE(z$oor), infos)
+    attr(out, "metaUI_aggregation_diagnostics") <- list(
+      method = "gls",
+      correlation = correlation,
+      multi_effect_studies = length(infos),
+      n_negative_weights = length(neg_infos),
+      negative_weight_studies = vapply(neg_infos, `[[`, character(1), "study"),
+      n_out_of_range = length(oor_infos),
+      out_of_range_studies = vapply(oor_infos, `[[`, character(1), "study"),
+      min_weight = if (length(neg_infos)) min(vapply(neg_infos, `[[`, numeric(1), "min_weight")) else NA_real_
+    )
+  }
+  out
+}
+
+metaUI_gls_note <- function(diag) {
+  if (is.null(diag) || !isTRUE(diag$n_negative_weights > 0L)) return("")
+  min_w <- if (abs(diag$min_weight) < 0.01) format(signif(diag$min_weight, 2), scientific = FALSE, trim = TRUE)
+    else formatC(diag$min_weight, format = "f", digits = 2)
+  paste0("In this selection, GLS aggregation assigns negative weights to less-precise effects in ",
+    diag$n_negative_weights, " of ", diag$multi_effect_studies,
+    if (diag$multi_effect_studies == 1L) " multi-effect study" else " multi-effect studies",
+    if (isTRUE(diag$n_out_of_range > 0L)) paste0(" (", diag$n_out_of_range,
+      if (diag$n_out_of_range == 1L) " combined estimate lies outside its study\u2019s observed effects)"
+      else " combined estimates lie outside their studies\u2019 observed effects)") else "",
+    ", with minimum weight ", metaUI_minus(min_w), ".")
+}
+
+# Identify default estimators by their complete code, so renaming a model keeps its
+# input checks and sign handling. Edited or unrecognised code returns `fallback`.
+metaUI_model_role <- function(spec, fallback = spec$name) {
+  normalise <- function(x) gsub("\\s+", "", x)
+  defaults <- c("Random-Effects Multilevel Model" = metaUI_code_multilevel,
+                "Robust Variance Estimation" = metaUI_code_rve, "Random-Effects Model" = metaUI_code_random, metaUI_default_code)
+  hit <- names(defaults)[normalise(defaults) == normalise(spec$code)]
+  if (length(hit)) hit[1] else fallback
+}
+
+metaUI_model_reason <- function(spec, df) {
+  if (!nrow(df)) return("No eligible rows")
+  role <- metaUI_model_role(spec)
+  if (any(!is.finite(df$metaUI__effect_size)) || any(!is.finite(df$metaUI__variance) | df$metaUI__variance <= 0))
+    return("Invalid required effect/variance inputs")
+  if (role %in% c("P-uniform star", "Hedges-Vevea Selection Model") &&
+      !df$metaUI__direction[1] %in% c("positive", "negative"))
+    return("Requires explicit positive or negative effect direction")
+  if (role %in% c("P-Curve (first value)", "P-Curve (last value)")) {
+    if (df$metaUI__es_type[1] != "SMD") return("P-curve effect estimation only supported for SMD")
+    selection <- if (role == "P-Curve (last value)") "last" else "first"
+    issue <- tryCatch({metaUI_pcurve_data(df, selection, require_N = TRUE); NULL}, error = function(e) conditionMessage(e))
+    if (!is.null(issue)) return(issue)
+  }
+  if (role %in% c("Precision Effect Test", "Precision Effect Estimate using Standard Error")) {
+    predictor <- if (role == "Precision Effect Test") sqrt(df$metaUI__variance) else df$metaUI__variance
+    if (length(unique(predictor)) < 2 || nrow(df) <= 2) return("Regression requires variable precision and positive residual degrees of freedom")
+  }
+  NULL
+}
+
+metaUI_fit_models <- function(df, models, correlation = .6, aggregation = "unweighted", prediction_level = 95, progress = NULL) {
+  metaUI_validate_prepared(df)
+  if (!nrow(df)) stop("No eligible rows remain after filtering.")
+  df_agg <- metaUI_aggregate(df, correlation, aggregation)
+  # Bias analyses of correlations fitted on r use Fisher's z (metaUI_bias_data), averaged within studies after conversion.
+  bias_df <- metaUI_bias_data(df)
+  bias_agg <- if (!identical(as.character(df$metaUI__es_type[1]), "COR")) df_agg else if (nrow(bias_df)) metaUI_aggregate(bias_df, correlation, aggregation) else bias_df
+  available_rows <- attr(df, "metaUI_runtime_rows")
+  validation <- attr(df, "metaUI_validation")
+  if (is.null(available_rows)) available_rows <- if (is.null(validation)) nrow(df) else validation$retained_rows
+  preparation_excluded <- if (is.null(validation)) NA_integer_ else nrow(validation$exclusions)
+  fits <- vector("list", nrow(models))
+  # Variance components of any model with the default random structure (a CHE model, say), so that
+  # heterogeneity can come from the primary model without keeping its whole fit.
+  components <- vector("list", nrow(models))
+  # What leaving out each study needs (metaUI_loo_blocks), kept for metafor models; a few milliseconds.
+  loo <- vector("list", nrow(models))
+  rows <- lapply(seq_len(nrow(models)), function(i) {
+    spec <- models[i, , drop = FALSE]
+    if (is.function(progress)) progress(i, nrow(models), spec$name)
+    bias <- metaUI_model_role(spec, NA_character_) %in% metaUI_bias_roles
+    x <- if (bias) { if (isTRUE(spec$aggregated)) bias_agg else bias_df } else if (isTRUE(spec$aggregated)) df_agg else df
+    reason <- if (nrow(x)) metaUI_model_reason(spec, x) else "No eligible rows: correlations of -1 or 1 have no Fisher z"
+    bayesian <- grepl("^metaUI_bayesian_fit\\(", spec$code)
+    if (bayesian && nrow(x) < 2L) reason <- "Bayesian analysis requires at least two studies"
+    warnings <- character()
+    elapsed <- 0
+    result <- c(es = NA_real_, LCL = NA_real_, UCL = NA_real_, k = NA_real_)
+    status <- "unsupported"
+    reflected <- FALSE
+    prediction <- c(NA_real_, NA_real_)
+    interval90 <- c(NA_real_, NA_real_)
+    se <- NA_real_ # of the estimate, on the fitting scale, where the fit reports one
+    tau <- NA_real_ # SD of true effects (all random-effect variances), intercept-only models
+    role <- metaUI_model_role(spec, NA_character_)
+    pet_p <- NA_real_
+    trimfill_away <- NA
+    trimfill_imputed <- NA_integer_
+    if (is.null(reason)) {
+      started <- proc.time()[["elapsed"]]
+      reason <- tryCatch({
+        env <- new.env(parent = environment(metaUI_fit_models))
+        env$df <- x
+        attr(env$df, "metaUI_correlation") <- correlation
+        # Reflect the inputs only for explicitly directional, right-sided models.
+        reflected <- metaUI_model_role(spec) %in% c("P-uniform star", "Hedges-Vevea Selection Model") && x$metaUI__direction[1] == "negative"
+        if (reflected) env$df$metaUI__effect_size <- -env$df$metaUI__effect_size
+        env$mod <- withCallingHandlers(eval(parse(text = spec$code), env), warning = function(w) {
+          warnings <<- c(warnings, conditionMessage(w)); invokeRestart("muffleWarning")
+        })
+        candidate <- vapply(c("es", "LCL", "UCL", "k"), function(field) {
+          value <- if (is.na(spec[[field]])) NA_real_ else as.numeric(eval(parse(text = spec[[field]]), env))
+          if (length(value) != 1L) stop("Model extraction must return one value per field")
+          value
+        }, numeric(1))
+        if (any(!is.finite(candidate[c("es", "k")])) || any(is.infinite(candidate[c("LCL", "UCL")])) ) stop("Nonfinite estimate, interval, or count")
+        for (field in c("LCL", "UCL")) if (is.na(candidate[field]) && !is.na(spec[[field]]) && spec[[field]] != "NA") stop("Missing model interval")
+        result <- candidate
+        if (reflected) result[c("es", "LCL", "UCL")] <- c(-result["es"], -result["UCL"], -result["LCL"])
+        # The 90% interval serves only the equivalence assessment; without one, that model is not assessed there.
+        fields90 <- intersect(c("LCL90", "UCL90"), names(spec))
+        if (length(fields90) == 2L && !anyNA(unlist(spec[fields90]))) interval90 <- tryCatch({
+          value <- suppressWarnings(vapply(fields90, function(field) as.numeric(eval(parse(text = spec[[field]]), env))[1], numeric(1)))
+          if (any(!is.finite(value)) || value[1] > value[2]) c(NA_real_, NA_real_) else if (reflected) -rev(unname(value)) else unname(value)
+        }, error = function(e) c(NA_real_, NA_real_))
+        status <- "ok"
+        # PET's test of its intercept decides the conditional PET-PEESE estimate (Stanley, 2017):
+        # one-sided in the expected direction, two-sided without one.
+        if (identical(role, "Precision Effect Test") && inherits(env$mod, "lm")) {
+          t_value <- summary(env$mod)$coefficients[1, "t value"]
+          pet_p <- switch(x$metaUI__direction[1], positive = stats::pt(t_value, env$mod$df.residual, lower.tail = FALSE),
+            negative = stats::pt(t_value, env$mod$df.residual), 2 * stats::pt(-abs(t_value), env$mod$df.residual))
+        }
+        # Filling can move the estimate away from zero, when smaller studies show weaker effects.
+        if (identical(role, "Trim-and-fill") && !is.null(env$mod$unfilled))
+          trimfill_away <- env$mod$k0 > 0L && abs(as.numeric(env$mod$b)) > abs(env$mod$unfilled)
+        if (identical(role, "Trim-and-fill") && is.numeric(env$mod$k0)) trimfill_imputed <- env$mod$k0
+        # NaN standard errors mean the fit sits where its curvature is invalid (a variance at its
+        # boundary, say): its estimate and interval are not trustworthy. Downloads keep them, marked.
+        if (any(grepl("NaNs produced", warnings, fixed = TRUE))) {
+          status <- "failed"
+          stop("Unreliable fit: some standard errors could not be computed (NaNs produced). Do not interpret its estimate or interval.")
+        }
+        # Where true effects are expected to lie: the prediction interval of intercept-only metafor models.
+        if (inherits(env$mod, "rma") && is.null(env$mod$formula.mods) && NCOL(env$mod$X) == 1L) {
+          pred <- tryCatch(suppressWarnings(stats::predict(env$mod, level = prediction_level)), error = function(e) NULL)
+          if (!is.null(pred$pi.lb) && all(is.finite(c(pred$pi.lb, pred$pi.ub)))) prediction <- if (reflected) -c(pred$pi.ub, pred$pi.lb) else c(pred$pi.lb, pred$pi.ub)
+          tau <- sqrt(sum(if (inherits(env$mod, "rma.mv")) env$mod$sigma2 else env$mod$tau2))
+        }
+        se <- tryCatch(as.numeric(if (inherits(env$mod, "rma")) env$mod$se else if (inherits(env$mod, "robu")) env$mod$reg_table$SE else NA)[1], error = function(e) NA_real_)
+        if (inherits(env$mod, "robu") && NROW(env$mod$reg_table) == 1L) tau <- tryCatch(sqrt(as.numeric(env$mod$mod_info$tau.sq)[1]), error = function(e) NA_real_)
+        if (bayesian || (!spec$aggregated && !reflected && spec$code %in% metaUI_summary_codes)) fits[[i]] <<- env$mod
+        if (!spec$aggregated && !reflected && inherits(env$mod, "rma.mv") && identical(unname(env$mod$s.names), c("metaUI__study_id", "metaUI__study_id/metaUI__effect_id")))
+          components[[i]] <<- list(sigma2 = env$mod$sigma2, QE = env$mod$QE, QEp = env$mod$QEp,
+            typical = if (NROW(env$mod$V) == nrow(x)) metaUI_typical_variance(env$mod$V, x$metaUI__study_id))
+        if (!spec$aggregated && identical(spec$code, metaUI_code_random) && inherits(env$mod, "rma.uni"))
+          components[[i]] <<- list(sigma2 = env$mod$tau2, QE = env$mod$QE, QEp = env$mod$QEp)
+        if (!reflected && inherits(env$mod, c("rma.uni", "rma.mv"))) loo[[i]] <<- tryCatch(metaUI_loo_blocks(env$mod, x, result[c("es", "LCL", "UCL")]),
+          error = function(e) list(reason = conditionMessage(e)))
+        ""
+      }, error = function(e) { status <<- "failed"; conditionMessage(e) })
+      elapsed <- proc.time()[["elapsed"]] - started
+    }
+    row <- data.frame(Model = spec$name, es = result["es"], LCL = result["LCL"], UCL = result["UCL"],
+                      k = result["k"], status = status, reason = reason,
+                      warnings = paste(unique(warnings), collapse = "; "),
+                      filtered_rows = max(0L, available_rows - nrow(df)), preparation_excluded_rows = preparation_excluded,
+                      input_rows = nrow(df), analysis_rows = nrow(x),
+                      collapsed_rows = nrow(if (bias) bias_df else df) - nrow(x), bias_excluded_rows = if (bias) nrow(df) - nrow(bias_df) else 0L,
+                      aggregated = spec$aggregated,
+                      fit_seconds = elapsed, reflected = reflected, row.names = NULL)
+    row$interval_type <- if (bayesian) "95% central credible interval (prior-dependent)" else
+      if (!is.null(spec[["interval_type"]]) && !is.na(spec[["interval_type"]])) as.character(spec[["interval_type"]]) else
+      if (is.na(metaUI_model_role(spec, NA_character_))) "Author-defined interval (type and coverage unknown)" else
+      "Confidence interval (coverage model-dependent)"
+    row$pet_intercept_p <- pet_p
+    row$trimfill_away_from_zero <- trimfill_away
+    row$trimfill_imputed <- trimfill_imputed
+    row$k_unit <- metaUI_count_unit(row)
+    row$role <- role
+    row$PI_LCL <- prediction[1]; row$PI_UCL <- prediction[2]
+    row$LCL90 <- interval90[1]; row$UCL90 <- interval90[2]
+    row$fit_es <- row$es; row$fit_LCL <- row$LCL; row$fit_UCL <- row$UCL
+    row$fit_se <- if (status == "ok") se else NA_real_
+    row$fit_PI_LCL <- row$PI_LCL; row$fit_PI_UCL <- row$PI_UCL
+    row$tau <- if (status == "ok") tau else NA_real_
+    shown <- c("es", "LCL", "UCL", "PI_LCL", "PI_UCL", "LCL90", "UCL90")
+    row[shown] <- lapply(row[shown], metaUI_show, x)
+    row
+  })
+  table <- dplyr::bind_rows(rows)
+  table$pet_peese_selected <- metaUI_pet_peese(table)
+  table$role <- NULL
+  list(df_agg = df_agg, bias_agg = bias_agg, table = table, fits = fits, components = components, loo = loo, fit_data = df)
+}
+
+# The conditional PET-PEESE estimate (Stanley & Doucouliagos, 2014): PEESE when PET's intercept
+# differs from zero at the 10% level (Stanley, 2017), PET otherwise. Marked only when both rows
+# are estimated, and only for one PET and one PEESE row.
+metaUI_pet_peese <- function(table) {
+  selected <- rep(FALSE, nrow(table))
+  ok <- table$status == "ok"
+  pet <- which(ok & table$role %in% "Precision Effect Test")
+  peese <- which(ok & table$role %in% "Precision Effect Estimate using Standard Error")
+  if (length(pet) != 1L || length(peese) != 1L || !is.finite(table$pet_intercept_p[pet])) return(selected)
+  selected[if (table$pet_intercept_p[pet] < .10) peese else pet] <- TRUE
+  selected
+}
+
+metaUI_validate_prepared <- function(df) {
+  required <- c("metaUI__study_id", "metaUI__effect_id", "metaUI__effect_size", "metaUI__variance",
+                "metaUI__se", "metaUI__es_z", "metaUI__es_type", "metaUI__display_scale", "metaUI__direction")
+  if (!all(required %in% names(df))) stop("Prepared data columns are missing; run prepare_data() first.")
+  if (!nrow(df)) return(invisible(TRUE))
+  for (field in c("metaUI__effect_size", "metaUI__variance", "metaUI__se"))
+    if (!is.numeric(df[[field]]) || any(!is.finite(df[[field]]))) stop("Invalid prepared numeric inputs: ", field)
+  if (any(df$metaUI__variance <= 0 | df$metaUI__se <= 0) ||
+      any(abs(df$metaUI__se^2 - df$metaUI__variance) > 1e-6 * pmax(abs(df$metaUI__variance), df$metaUI__se^2))) stop("Prepared SE/variance contract failed.")
+  if (anyNA(df$metaUI__study_id) || anyNA(df$metaUI__effect_id) ||
+      any(trimws(as.character(df$metaUI__study_id)) == "") || any(trimws(as.character(df$metaUI__effect_id)) == "") ||
+      anyDuplicated(df[c("metaUI__study_id", "metaUI__effect_id")])) stop("Prepared IDs must be nonmissing and unique within study.")
+  for (field in c("metaUI__es_type", "metaUI__display_scale", "metaUI__direction"))
+    if (anyNA(df[[field]]) || length(unique(df[[field]])) != 1L) stop("Mixed or missing prepared scale/direction metadata.")
+  metric <- df$metaUI__es_type[1]
+  display <- c(SMD = "SMD", ZCOR = "r", COR = "r", OR = "OR", RR = "RR")
+  if (!metric %in% names(display) || df$metaUI__display_scale[1] != display[[metric]]) stop("Prepared scale contract failed.")
+  if (!df$metaUI__direction[1] %in% c("unspecified", "positive", "negative")) stop("Invalid prepared direction.")
+  invisible(TRUE)
+}
+
+# What a visitor may change in the workbook's dataset sheet. "Edit": read on upload. "Derived":
+# recomputed from the edited columns on upload, so edits to them are ignored. "Fixed": the same in
+# every row. "Other": carried with the data; the default models do not use them.
+metaUI_upload_roles <- function(built) {
+  specs <- metaUI_computation_specs(built)
+  input_scale <- attr(built, "metaUI_validation")$input_scale
+  if (is.null(input_scale)) input_scale <- built$metaUI__es_type[1]
+  scales <- c(SMD = "standardized mean difference", COR = "correlation r", ZCOR = "Fisher z", OR = "log odds ratio", RR = "log risk ratio")
+  scale <- scales[[input_scale]]
+  fitting <- scales[[built$metaUI__es_type[1]]]
+  # Effects computed from 2x2 counts are recomputed from the counts, which are the columns to edit.
+  counts <- metaUI_count_columns(built)
+  count_notes <- c(ai = "Events in the first group.", bi = "Non-events in the first group.", n1i = "Total in the first group.",
+    ci = "Events in the second group.", di = "Non-events in the second group.", n2i = "Total in the second group.")
+  count_notes <- stats::setNames(paste(count_notes[names(counts)], "A count."), counts)
+  edit <- c(metaUI__study_id = "Study name or ID. Rows with the same value form one study.",
+    metaUI__effect_id = "Effect ID, unique within its study. Leave it empty in a new row to number the row automatically.",
+    metaUI__es_label = "Label of the effect, shown in the forest plot. Optional.",
+    metaUI__input_effect = paste0("Effect size as supplied (", scale, ")."),
+    metaUI__input_variance = paste0("Sampling variance of that effect size, on the same scale: the square of its standard error."),
+    metaUI__pvalue = "p-value. Optional.",
+    metaUI__N = "Sample size. Optional.",
+    metaUI__url = "Web address or DOI of the source. Optional.",
+    metaUI__article_label = "Source (article) of the study. Optional.")
+  filters <- grep("^metaUI__filter_", names(built), value = TRUE)
+  filter_notes <- vapply(filters, function(col) paste0("Filter and moderator \"", sub("^metaUI__filter_", "", col), "\": ",
+    if (is.numeric(built[[col]])) "a number, or empty if unknown." else "a category. A new category is added to the filter."), character(1))
+  alt_edit <- unlist(lapply(specs, function(x) stats::setNames(paste0(x$name, ": effect size and its sampling variance as supplied (", c("effect", "variance"), ")."), c(x$input_effect, x$input_variance))))
+  derived <- c(metaUI__effect_size = paste0("Effect size on the scale the models use (", fitting, "), from metaUI__input_effect."),
+    metaUI__variance = "Sampling variance on that scale, from metaUI__input_variance.",
+    metaUI__se = "Standard error: the square root of metaUI__variance.",
+    metaUI__es_z = "z-score of the effect against the authors' data, used by the z-score filter.")
+  alt_derived <- unlist(lapply(specs, function(x) stats::setNames(paste0(x$name, ": ", c("effect size", "variance"), " on the scale the models use."), c(x$fit_effect, x$fit_variance))))
+  fixed <- c(metaUI__es_type = "Effect-size scale the models use.", metaUI__display_scale = "Scale results are shown on.",
+    metaUI__direction = "Direction of the effect the authors expected.")
+  if (length(counts)) {
+    derived <- c(stats::setNames(c(paste0("Effect size (", scale, ") computed from the counts by metafor::escalc, adding 0.5 to every cell of a table with a zero cell."),
+      "Its sampling variance, computed from the counts."), c("metaUI__input_effect", "metaUI__input_variance")), derived)
+    edit <- edit[!names(edit) %in% c("metaUI__input_effect", "metaUI__input_variance")]
+    if (metaUI_count_N(built)) {
+      derived <- c(metaUI__N = "Sample size: the total of the four counts.", derived)
+      edit <- edit[names(edit) != "metaUI__N"]
+    }
+  }
+  notes <- c(edit[names(edit) %in% names(built)], count_notes, filter_notes, alt_edit)
+  roles <- data.frame(column = c(names(notes), names(derived), names(alt_derived), names(fixed)),
+    role = c(rep("Edit", length(notes)), rep("Derived", length(derived) + length(alt_derived)), rep("Fixed", length(fixed))),
+    notes = unname(c(notes, derived, alt_derived, fixed)), stringsAsFactors = FALSE)
+  roles <- roles[roles$column %in% names(built), , drop = FALSE]
+  other <- setdiff(names(built), roles$column)
+  rbind(roles, data.frame(column = other, role = rep("Other", length(other)),
+    notes = rep("Kept with the data. The app's default models do not use it; the authors' own models may.", length(other)), stringsAsFactors = FALSE))
+}
+
+# Log odds or risk ratios from 2x2 counts with metafor::escalc and its defaults (add = 1/2, to = "only0",
+# drop00 = FALSE). `invalid` marks rows with missing, negative, fractional or impossible counts (more events than total,
+# or a group with no participants);
+# `double_zero` marks tables with no events, or only events, in both groups (escalc's drop00 rule).
+# counts: named vector of column names in data, or named list of the count vectors themselves.
+metaUI_count_effects <- function(data, counts, measure) {
+  x <- lapply(counts, function(col) if (is.character(col)) as.numeric(data[[col]]) else as.numeric(col))
+  cells <- list(ai = x$ai, bi = if (is.null(x$bi)) x$n1i - x$ai else x$bi, ci = x$ci, di = if (is.null(x$di)) x$n2i - x$ci else x$di)
+  invalid <- !Reduce(`&`, lapply(cells, function(v) is.finite(v) & v >= 0 & v == round(v)))
+  # A group with no participants gives no comparison; escalc's continuity correction would invent one.
+  invalid <- invalid | (!invalid & (cells$ai + cells$bi == 0 | cells$ci + cells$di == 0))
+  cells <- lapply(cells, function(v) { v[invalid] <- NA_real_; v })
+  out <- suppressWarnings(metafor::escalc(measure, ai = cells$ai, bi = cells$bi, ci = cells$ci, di = cells$di))
+  list(yi = as.numeric(out$yi), vi = as.numeric(out$vi), invalid = invalid, total = Reduce(`+`, cells),
+    double_zero = !invalid & ((cells$ai == 0 & cells$ci == 0) | (cells$bi == 0 & cells$di == 0)))
+}
+
+# Columns of 2x2 counts behind the effects, named by their metafor::escalc argument (ai, n1i, ...).
+metaUI_count_columns <- function(built) {
+  counts <- attr(built, "metaUI_validation")$mapping$counts
+  if (is.null(counts)) return(character())
+  stats::setNames(paste0("metaUI__", names(counts)), names(counts))
+}
+
+# Whether N was the total of the counts (no sample size given), and so is recomputed with them.
+metaUI_count_N <- function(built) {
+  mapping <- attr(built, "metaUI_validation")$mapping
+  length(metaUI_count_columns(built)) > 0L && is.null(mapping$N)
+}
+
+# Methods sentence on tables with no events in either group, or with events in everyone in both groups
+# (escalc's drop00 rule), for apps built from counts.
+metaUI_double_zero_text <- function(built) {
+  counts <- metaUI_count_columns(built)
+  if (!length(counts)) return("")
+  validation <- attr(built, "metaUI_validation")
+  what <- "Tables with no events in either group, or with events in everyone in both groups,"
+  if (identical(validation$mapping$double_zero, "exclude")) {
+    n <- sum(grepl("double_zero", validation$exclusions$reason, fixed = TRUE))
+    return(paste0(what, " were left out (", if (n) n else "none", " in these data), following the Cochrane Handbook: they carry almost no information about the ratio. "))
+  }
+  n <- sum(metaUI_count_effects(built, lapply(counts, function(col) built[[col]]), built$metaUI__es_type[1])$double_zero)
+  paste0(what, " were kept, as the authors chose (metafor's default; ", if (n) n else "none", " in these data). ",
+    if (n) paste0("With 0.5 added to each cell, a table without events gives a ratio set mainly by the group sizes, with a wide interval",
+      if (built$metaUI__es_type[1] == "RR") "; a table with events in everyone gives a risk ratio near 1 that can have a narrow interval" else "", ". ") else "")
+}
+
+# The dataset sheet in the order of the roles above, so that the columns to edit come first.
+metaUI_workbook_dataset <- function(data, built) {
+  order <- intersect(metaUI_upload_roles(built)$column, names(data))
+  data[c(order, setdiff(names(data), order))]
+}
+
+# Only the selected rows, with readable, scale-explicit column names for visitors who want a clean
+# data table rather than the full round-trip workbook.
+metaUI_selected_data <- function(df, source = df, built = source) {
+  if (is.null(source)) source <- df
+  if (is.null(built)) built <- source
+  has_values <- function(col) col %in% names(df) && (any(!is.na(df[[col]])) || (col %in% names(source) && any(!is.na(source[[col]]))))
+  flatten_col <- function(v) {
+    if (is.matrix(v) || is.data.frame(v)) {
+      m <- as.matrix(v)
+      if (!nrow(m)) return(character())
+      return(apply(m, 1L, function(r) paste(as.character(r), collapse = "; ")))
+    }
+    if (is.list(v)) {
+      if (!length(v)) return(character())
+      return(vapply(v, function(el) if (is.null(el) || !length(el)) NA_character_ else paste(as.character(el), collapse = "; "), character(1)))
+    }
+    v
+  }
+  cols <- list(study = df$metaUI__study_id, effect_id = df$metaUI__effect_id)
+  if (has_values("metaUI__es_label")) cols$effect_label <- df$metaUI__es_label
+  if (has_values("metaUI__article_label")) cols$source <- df$metaUI__article_label
+  es_type <- as.character(source$metaUI__es_type[1])
+  if (identical(es_type, "ZCOR")) {
+    cols$r <- metaUI_show(df$metaUI__effect_size, source)
+    cols$fisher_z <- df$metaUI__effect_size
+    cols$variance_z <- df$metaUI__variance
+    cols$se_z <- df$metaUI__se
+  } else if (identical(es_type, "COR")) {
+    cols$r <- df$metaUI__effect_size
+    cols$variance_r <- df$metaUI__variance
+    cols$se_r <- df$metaUI__se
+  } else if (identical(es_type, "OR")) {
+    cols$odds_ratio <- metaUI_show(df$metaUI__effect_size, source)
+    cols$log_or <- df$metaUI__effect_size
+    cols$variance_log_or <- df$metaUI__variance
+    cols$se_log_or <- df$metaUI__se
+  } else if (identical(es_type, "RR")) {
+    cols$risk_ratio <- metaUI_show(df$metaUI__effect_size, source)
+    cols$log_rr <- df$metaUI__effect_size
+    cols$variance_log_rr <- df$metaUI__variance
+    cols$se_log_rr <- df$metaUI__se
+  } else {
+    cols$effect_size <- df$metaUI__effect_size
+    cols$variance <- df$metaUI__variance
+    cols$se <- df$metaUI__se
+  }
+  if (has_values("metaUI__pvalue")) cols$p_value <- df$metaUI__pvalue
+  if (has_values("metaUI__N")) cols$sample_size <- df$metaUI__N
+  cols$z_score <- df$metaUI__es_z
+  if (has_values("metaUI__url")) cols$url <- df$metaUI__url
+  counts <- metaUI_count_columns(built)
+  for (nm in names(counts)) if (counts[[nm]] %in% names(df)) cols[[nm]] <- df[[counts[[nm]]]]
+  filter_cols <- grep("^metaUI__filter_", names(df), value = TRUE)
+  other_cols <- setdiff(names(df), grep("^metaUI__", names(df), value = TRUE))
+  extra_cols <- c(filter_cols, other_cols)
+  extra_names <- c(sub("^metaUI__filter_", "", filter_cols), other_cols)
+  if (length(extra_cols)) {
+    start <- length(cols) + 1L
+    for (col in extra_cols) cols[[length(cols) + 1L]] <- df[[col]]
+    names(cols)[seq(start, length.out = length(extra_cols))] <- extra_names
+  }
+  cols <- lapply(cols, flatten_col)
+  names(cols) <- make.unique(names(cols), sep = "_")
+  structure(cols, class = "data.frame", row.names = .set_row_names(nrow(df)))
+}
+
+# The instructions sheet that precedes the dataset sheet.
+metaUI_workbook_instructions <- function(built) {
+  roles <- metaUI_upload_roles(built)
+  steps <- c("The dataset sheet holds the data behind these results. To analyse changed data, edit, add or delete rows there, save the workbook, and upload it in the app (under \"Download data or code, upload data\", choose the file and select Upload and analyze).",
+    "Change only the columns marked Edit. Columns marked Derived are recomputed from them when you upload, so changes to Derived columns are ignored, and new rows can leave them empty.",
+    "Columns marked Fixed are the same in every row (the effect-size scale and the expected direction); new rows can leave them empty.",
+    "In a new row, leave metaUI__effect_id empty to number the effect automatically. A new category in a filter column is added to that filter and selected.",
+    "The filters sheet records the selection behind these results; the app restores it after the upload. The other sheets are results and are not read back.")
+  rbind(data.frame(Column = "", Role = paste("Step", seq_along(steps)), Notes = steps, stringsAsFactors = FALSE),
+    data.frame(Column = roles$column, Role = roles$role, Notes = roles$notes, stringsAsFactors = FALSE))
+}
+
+# Workbook rows, as a visitor sees them: row 1 holds the column names.
+metaUI_upload_rows <- function(bad) {
+  rows <- which(bad) + 1L
+  paste0(if (length(rows) > 1L) "rows " else "row ", paste(utils::head(rows, 5L), collapse = ", "), if (length(rows) > 5L) ", ..." else "")
+}
+
+# The edited columns are authoritative: fitting-scale effect and variance, SE and z-score are
+# recomputed from them; fixed columns and empty effect IDs are filled in for new rows.
+metaUI_validate_upload <- function(df, built) {
+  df <- as.data.frame(df)
+  if (!nrow(df)) stop("The dataset sheet has no rows.", call. = FALSE)
+  roles <- metaUI_upload_roles(built)
+  needed <- roles$column[roles$role %in% c("Edit", "Other") & !roles$column %in% c("metaUI__effect_id", "metaUI__es_label")]
+  missing <- setdiff(needed, names(df))
+  if (length(missing)) stop("The dataset sheet lacks ", if (length(missing) > 1L) "the columns " else "the column ", paste(missing, collapse = ", "),
+    ". Start from a workbook downloaded from this app and keep its columns.", call. = FALSE)
+  for (field in c("metaUI__es_type", "metaUI__display_scale", "metaUI__direction")) {
+    value <- as.character(built[[field]][1])
+    given <- if (field %in% names(df)) as.character(df[[field]]) else rep(NA_character_, nrow(df))
+    other <- !is.na(given) & given != value
+    if (any(other)) stop(field, " must be \"", value, "\" or empty (it is not in ", metaUI_upload_rows(other),
+      "). This app cannot analyse another effect-size scale or direction.", call. = FALSE)
+    df[[field]] <- value
+  }
+  study <- df$metaUI__study_id
+  empty <- is.na(study) | trimws(as.character(study)) == ""
+  if (any(empty)) stop("Every row needs a study in metaUI__study_id (empty in ", metaUI_upload_rows(empty), ").", call. = FALSE)
+  if (!"metaUI__effect_id" %in% names(df)) df$metaUI__effect_id <- NA
+  ids <- df$metaUI__effect_id
+  added <- is.na(ids) | trimws(as.character(ids)) == ""
+  if (any(added)) {
+    if (is.numeric(built$metaUI__effect_id) && (is.numeric(ids) || all(is.na(ids)))) {
+      ids <- as.numeric(ids)
+      ids[added] <- max(c(0, built$metaUI__effect_id, ids), na.rm = TRUE) + seq_len(sum(added))
+    } else {
+      ids <- as.character(ids)
+      taken <- unique(c(as.character(built$metaUI__effect_id), ids))
+      fresh <- setdiff(paste0("added-", seq_len(sum(added) + length(taken))), taken)
+      ids[added] <- fresh[seq_len(sum(added))]
+    }
+    df$metaUI__effect_id <- ids
+  }
+  repeated <- duplicated(df[c("metaUI__study_id", "metaUI__effect_id")])
+  if (any(repeated)) stop("Effect IDs must be unique within each study (repeated in ", metaUI_upload_rows(repeated), ").", call. = FALSE)
+  if ("metaUI__es_label" %in% names(built)) {
+    if (!"metaUI__es_label" %in% names(df)) df$metaUI__es_label <- NA
+    unlabelled <- is.na(df$metaUI__es_label) | trimws(as.character(df$metaUI__es_label)) == ""
+    if (any(unlabelled)) df$metaUI__es_label[unlabelled] <- if (is.numeric(df$metaUI__es_label))
+      stats::ave(seq_len(nrow(df)), as.character(df$metaUI__study_id), FUN = seq_along)[unlabelled] else as.character(df$metaUI__effect_id[unlabelled])
+  }
+  number <- function(field, label, positive = FALSE) {
+    x <- suppressWarnings(as.numeric(df[[field]]))
+    bad <- !is.finite(x) | (positive & x <= 0)
+    if (any(bad)) stop(field, " (", label, ") must be ", if (positive) "a positive number" else "a number", " in every row (not in ", metaUI_upload_rows(bad), ").", call. = FALSE)
+    x
+  }
+  input_scale <- attr(built, "metaUI_validation")$input_scale
+  # Effects from 2x2 counts are computed again from the (edited) counts, as prepare_data() did.
+  counts <- metaUI_count_columns(built)
+  if (length(counts)) {
+    cells <- metaUI_count_effects(df, lapply(counts, function(col) number(col, "a count")), built$metaUI__es_type[1])
+    if (any(cells$invalid)) stop("Counts must be whole numbers, not negative, events must not exceed the group total, and each group needs participants (not in ", metaUI_upload_rows(cells$invalid), ").", call. = FALSE)
+    if (identical(attr(built, "metaUI_validation")$mapping$double_zero, "exclude") && any(cells$double_zero))
+      stop("This app leaves out tables with no events (or only events) in both groups, and ", metaUI_upload_rows(cells$double_zero),
+        " ", if (sum(cells$double_zero) > 1L) "are such tables" else "is such a table", ". Remove ", if (sum(cells$double_zero) > 1L) "them" else "it", " or change the counts.", call. = FALSE)
+    df$metaUI__input_effect <- cells$yi; df$metaUI__input_variance <- cells$vi
+    if (metaUI_count_N(built)) df$metaUI__N <- cells$total
+  }
+  # Source to fitting scale, as prepare_data() did: atanh(r), with delta-method variance, unless the app fits r.
+  to_fit <- function(y, v, scale, what) {
+    if (identical(scale, "COR")) {
+      fitting <- built$metaUI__es_type[1]
+      outside <- if (fitting == "ZCOR") abs(y) >= 1 else abs(y) > 1
+      if (any(outside)) stop(what, " are correlations and must lie between -1 and 1", if (fitting == "ZCOR") " (exclusive)" else "",
+        " (not in ", metaUI_upload_rows(outside), ").", call. = FALSE)
+      metaUI_r_to_fit(y, v, fitting)
+    } else list(y = y, v = v)
+  }
+  differs <- function(field, new, tolerance) {
+    old <- if (field %in% names(df)) suppressWarnings(as.numeric(df[[field]])) else rep(NA_real_, length(new))
+    is.na(old) | abs(old - new) > tolerance * pmax(1, abs(new))
+  }
+  fit <- to_fit(number("metaUI__input_effect", "effect size"), number("metaUI__input_variance", "sampling variance", TRUE), input_scale, "Effect sizes")
+  recomputed <- differs("metaUI__effect_size", fit$y, 1e-8) | differs("metaUI__variance", fit$v, 1e-6) | differs("metaUI__se", sqrt(fit$v), 1e-6)
+  df$metaUI__effect_size <- fit$y; df$metaUI__variance <- fit$v; df$metaUI__se <- sqrt(fit$v)
+  specs <- metaUI_computation_specs(built)
+  for (spec in specs) {
+    alt <- to_fit(number(spec$input_effect, paste(spec$name, "effect size")), number(spec$input_variance, paste(spec$name, "variance"), TRUE), spec$input_scale, spec$name)
+    recomputed <- recomputed | differs(spec$fit_effect, alt$y, 1e-8) | differs(spec$fit_variance, alt$v, 1e-6)
+    df[[spec$fit_effect]] <- alt$y; df[[spec$fit_variance]] <- alt$v
+  }
+  # Optional inputs, as prepare_data() treats them: impossible values count as missing.
+  if ("metaUI__pvalue" %in% names(df)) { p <- suppressWarnings(as.numeric(df$metaUI__pvalue)); p[!is.finite(p) | p < 0 | p > 1] <- NA_real_; df$metaUI__pvalue <- p }
+  if ("metaUI__N" %in% names(df)) { n <- suppressWarnings(as.numeric(df$metaUI__N)); n[!is.finite(n) | n <= 0] <- NA_real_; df$metaUI__N <- n }
+  metaUI_validate_prepared(df)
+  metaUI_validate_alternatives(df, specs)
+  if (length(specs)) {
+    attr(df, "metaUI_alternatives") <- specs
+    attr(df, "metaUI_input_scale") <- input_scale
+    label <- attr(built, "metaUI_primary_label")
+    attr(df, "metaUI_primary_label") <- if (is.null(label)) attr(built, "metaUI_validation")$primary_label else label
+  }
+  centre <- mean(built$metaUI__effect_size); spread <- stats::sd(built$metaUI__effect_size)
+  degenerate <- !is.finite(spread) || spread == 0
+  z <- if (degenerate) rep(0, nrow(df)) else (df$metaUI__effect_size - centre) / spread
+  supplied <- if ("metaUI__es_z" %in% names(df)) suppressWarnings(as.numeric(df$metaUI__es_z)) else rep(NA_real_, nrow(df))
+  disagreements <- sum(!is.finite(supplied) | abs(supplied - z) > 1e-8 * pmax(1, abs(z)))
+  df$metaUI__es_z <- z
+  attr(df, "metaUI_upload_derivations") <- list(z_reference_mean = centre, z_reference_sd = spread,
+    supplied_z_disagreements = disagreements, recomputed_rows = sum(recomputed), added_ids = sum(added),
+    rule = if (degenerate) "Built SD unavailable/zero: descriptive z=0, outlier discrimination unavailable" else "Descriptive z=(fitting effect-built mean)/built SD; saved scale preserved")
+  df
+}
+
+metaUI_pcurve_data <- function(df, selection = "first", require_N = FALSE) {
+  metaUI_validate_prepared(df)
+  df <- metaUI_bias_data(df)
+  if (!nrow(df)) stop("No eligible rows remain for p-curve.")
+  # The curve and its tests use Wald z statistics (Fisher z for correlations); only the effect
+  # estimate is on the d scale, so only it needs standardized mean differences.
+  if (require_N && df$metaUI__es_type[1] != "SMD") stop("P-curve effect estimation is available only for standardized mean differences.")
+  direction <- df$metaUI__direction[1]
+  if (!direction %in% c("positive", "negative")) stop("P-curve requires explicit effect direction; it is not inferred.")
+  if (!selection %in% c("first", "last")) stop("Unknown p-curve selection rule.")
+  groups <- split(seq_len(nrow(df)), as.character(df$metaUI__study_id))
+  idx <- vapply(groups, function(x) if (selection == "first") x[1] else utils::tail(x, 1), integer(1))
+  x <- df[idx, , drop = FALSE]
+  if (direction == "negative") x$metaUI__effect_size <- -x$metaUI__effect_size
+  excluded <- x$metaUI__effect_size <= 0
+  x <- x[!excluded, , drop = FALSE]
+  if (!nrow(x)) stop("No direction-consistent first/last effects remain for p-curve.")
+  if (require_N && any(!is.finite(x$metaUI__N) | x$metaUI__N <= 2)) stop("P-curve effect estimation requires valid N > 2 for selected direction-consistent effects.")
+  out <- data.frame(studlab = x$metaUI__study_id, TE = x$metaUI__effect_size,
+                    seTE = x$metaUI__se, n = x$metaUI__N)
+  attr(out, "direction_exclusions") <- sum(excluded)
+  attr(out, "selection_exclusions") <- nrow(df) - length(idx)
+  out
+}
+
+metaUI_pcurve_fit <- function(df, selection = "first") {
+  x <- metaUI_pcurve_data(df, selection, require_N = TRUE)
+  mod <- pcurve(x, effect.estimation = TRUE, N = x$n, dmin = 0, dmax = max(x$TE))
+  # The refinement step in pcurve() can leave the grid range, so dmin = 0 does not bound the result.
+  if (mod$dEstimate < 0) stop("P-curve effect estimate fell below zero, outside the searched range; no estimate is reported.")
+  # The fit is on the magnitude scale; its sign comes only from the declared direction.
+  if (df$metaUI__direction[1] == "negative") mod$dEstimate <- -mod$dEstimate
+  mod
+}
+
+# Forest rows retain fitting-scale values and add the visitor-facing scale.
+# Effect intervals are normal sampling intervals, not shrunk predictions.
+# Summaries are the unaggregated default multilevel/RVE fits, found by their code
+# (`models` rows align with `estimates`) so renamed models are kept.
+# Study-level effects (as used by the study-level models), keeping fitting-scale and display-scale values.
+metaUI_forest_studies <- function(aggregated) {
+  se <- aggregated$metaUI__se
+  fit_es <- aggregated$metaUI__effect_size
+  fit_LCL <- fit_es - stats::qnorm(.975) * se
+  fit_UCL <- fit_es + stats::qnorm(.975) * se
+  out <- data.frame(study = as.character(aggregated$metaUI__study_id),
+    fit_es = fit_es, fit_LCL = fit_LCL, fit_UCL = fit_UCL,
+    es = fit_es, LCL = fit_LCL, UCL = fit_UCL)
+  out[c("es", "LCL", "UCL")] <- lapply(out[c("es", "LCL", "UCL")], metaUI_show, aggregated)
+  out
+}
+
+# Forest plot CSV rows: matches the interactive forest table by inserting a "Combined study" row
+# ahead of each multi-effect study's individual effects, followed by model summaries.
+metaUI_forest_csv_rows <- function(rows, studies = NULL) {
+  if (is.null(studies) || !nrow(studies)) return(rows)
+  effects <- rows[rows$kind == "Selected effect", , drop = FALSE]
+  summaries <- rows[rows$kind == "Model summary", , drop = FALSE]
+  if (!nrow(effects)) return(rows)
+  study_order <- unique(effects$study)
+  group_id <- match(effects$study, study_order)
+  counts <- tabulate(group_id, nbins = length(study_order))
+  multi <- which(counts > 1L)
+  m <- match(study_order[multi], studies$study)
+  keep <- !is.na(m)
+  if (!any(keep)) return(rows)
+  multi <- multi[keep]; m <- m[keep]
+  combined <- data.frame(label = study_order[multi], kind = "Combined study", study = study_order[multi],
+    effect_id = NA_character_, fit_es = studies$fit_es[m], fit_LCL = studies$fit_LCL[m], fit_UCL = studies$fit_UCL[m],
+    es = studies$es[m], LCL = studies$LCL[m], UCL = studies$UCL[m], row = NA_integer_)
+  body <- rbind(combined, effects)
+  ord <- order(c(multi, group_id), c(rep(0L, nrow(combined)), seq_len(nrow(effects))))
+  out <- rbind(body[ord, , drop = FALSE], summaries)
+  rownames(out) <- NULL
+  out$row <- rev(seq_len(nrow(out)))
+  out
+}
+
+metaUI_forest_rows <- function(df, estimates, models = NULL, primary = NULL) {
+  study_chr <- as.character(df$metaUI__study_id)
+  study_num <- suppressWarnings(as.numeric(study_chr))
+  study_num[!is.finite(study_num)] <- NA_real_
+  df <- df[order(study_num, study_chr, suppressWarnings(as.numeric(as.character(df$metaUI__effect_id))), as.character(df$metaUI__effect_id)), , drop = FALSE]
+  label <- if ("metaUI__es_label" %in% names(df)) df$metaUI__es_label else df$metaUI__effect_id
+  rows <- data.frame(label = paste(df$metaUI__study_id, label, sep = ": "),
+    kind = "Selected effect", study = as.character(df$metaUI__study_id),
+    effect_id = as.character(df$metaUI__effect_id), fit_es = df$metaUI__effect_size,
+    fit_LCL = df$metaUI__effect_size - stats::qnorm(.975) * df$metaUI__se,
+    fit_UCL = df$metaUI__effect_size + stats::qnorm(.975) * df$metaUI__se)
+  rows$es <- rows$fit_es; rows$LCL <- rows$fit_LCL; rows$UCL <- rows$fit_UCL
+  rows[c("es", "LCL", "UCL")] <- lapply(rows[c("es", "LCL", "UCL")], metaUI_show, df)
+  summary_rows <- if (!is.null(models) && nrow(models) == nrow(estimates))
+    models$code %in% metaUI_summary_codes & !models$aggregated else
+    estimates$Model %in% c("Random-Effects Multilevel Model", "Robust Variance Estimation", "Random-Effects Model") & !estimates$aggregated
+  # The authors' primary model leads, as it does on the Summary, and sets the reference line.
+  chosen <- which((summary_rows | estimates$Model %in% primary) & estimates$status == "ok")
+  summaries <- estimates[chosen[order(!estimates$Model[chosen] %in% primary)], ]
+  if (nrow(summaries)) rows <- rbind(rows, data.frame(label = summaries$Model,
+    kind = "Model summary", study = NA_character_, effect_id = NA_character_,
+    fit_es = summaries$fit_es, fit_LCL = summaries$fit_LCL, fit_UCL = summaries$fit_UCL,
+    es = summaries$es, LCL = summaries$LCL, UCL = summaries$UCL))
+  rows$row <- rev(seq_len(nrow(rows)))
+  # Kept apart from the columns, which are also the plot data download.
+  if ("interval_type" %in% names(summaries)) attr(rows, "interval_types") <- stats::setNames(summaries$interval_type, summaries$Model)
+  rows
+}
+
+# The forest rows of the given studies, in that order, with the model summaries.
+metaUI_forest_subset <- function(rows, order) {
+  effects <- rows[rows$kind == "Selected effect" & rows$study %in% order, , drop = FALSE]
+  effects <- effects[order(match(effects$study, order), seq_len(nrow(effects))), , drop = FALSE]
+  rbind(effects, rows[rows$kind == "Model summary", , drop = FALSE])
+}
+# Pages for the PDF download: whole studies, in the order on screen, up to per_page effects on a page
+# (a study with more effects has a page to itself).
+metaUI_forest_chunks <- function(rows, order, per_page) {
+  counts <- as.vector(table(factor(rows$study[rows$kind == "Selected effect"], levels = order)))
+  page <- integer(length(order)); current <- 1L; used <- 0L
+  for (i in seq_along(order)) {
+    if (used > 0L && used + counts[i] > per_page) { current <- current + 1L; used <- 0L }
+    page[i] <- current; used <- used + counts[i]
+  }
+  lapply(split(order, page), function(studies) metaUI_forest_subset(rows, studies))
+}
+
+# label_width (characters) wraps study labels onto at most two lines for narrow (phone)
+# plots. Longer labels lose their middle, so the end (year, effect) still tells rows apart.
+# top_axis repeats the x axis above plots taller than a screen.
+# axis_title names the effect size as on screen; without it the axis gives the scale.
+# capacity: rows a page has room for, so that a short last page keeps the spacing of the others.
+# limits: the x range, so that the pages of one download share their axis.
+metaUI_forest_plot <- function(rows, scale, colours = metaUI_plot_colours(), label_width = NULL, top_axis = FALSE, family = colours$family, axis_title = NULL, capacity = NULL, limits = NULL, primary_model = NULL, primary_note = NULL) {
+  # As on screen: model summaries first, and an effect is named by its study, with its number
+  # only where the study has several.
+  rows <- rbind(rows[rows$kind == "Model summary", , drop = FALSE], rows[rows$kind != "Model summary", , drop = FALSE])
+  if (!is.null(primary_model) && !is.null(primary_note) && length(primary_note) == 1L && !is.na(primary_note) && nzchar(primary_note)) {
+    hit <- rows$kind == "Model summary" & as.character(rows$label) == primary_model
+    rows$label[hit] <- paste0(rows$label[hit], " (", primary_note, ")")
+  }
+  # Ratios are drawn on a log axis around 1, so that symmetric intervals look symmetric.
+  ratio <- scale %in% c("OR", "RR")
+  capacity <- max(nrow(rows), capacity)
+  rows$row <- rev(seq_len(nrow(rows))) + capacity - nrow(rows)
+  if (!is.null(rows$study)) {
+    effect <- rows$kind == "Selected effect" & !is.na(rows$study)
+    several <- rows$study %in% rows$study[effect][duplicated(rows$study[effect])]
+    rows$label[effect] <- ifelse(several[effect],
+      paste0(rows$study[effect], ", effect ", substring(rows$label[effect], nchar(rows$study[effect]) + 3L)), rows$study[effect])
+  }
+  # The estimate and its interval, as in the screen's columns.
+  digits <- metaUI_digits(rows$LCL, rows$UCL)
+  fmt <- function(x) { x <- formatC(x, format = "f", digits = digits); if (nzchar(family)) metaUI_minus(x) else x }
+  values <- ifelse(is.finite(rows$es), paste0(fmt(rows$es), " [", fmt(rows$LCL), ", ", fmt(rows$UCL), "]"), "")
+  if (!is.null(label_width)) rows$label <- vapply(rows$label, function(label) {
+    lines <- strwrap(label, label_width)
+    if (length(lines) > 2L) {
+      rest <- paste(lines[-1], collapse = " ")
+      tail <- substring(rest, nchar(rest) - label_width + 2L)
+      lines <- c(lines[1], paste0("\u2026", if (grepl(" ", tail)) sub("^\\S*\\s+", "", tail) else tail))
+    }
+    paste(lines, collapse = "\n")
+  }, character(1), USE.NAMES = FALSE)
+  # Bands group the effects of one study; model summaries stand apart in the accent colour.
+  effects <- rows[rows$kind == "Selected effect", , drop = FALSE]
+  studies <- rle(as.character(if (is.null(effects$study)) effects$label else effects$study))
+  ends <- cumsum(studies$lengths); starts <- ends - studies$lengths + 1L
+  shaded <- seq_along(starts) %% 2L == 0L
+  bands <- data.frame(ymin = effects$row[ends[shaded]] - .5, ymax = effects$row[starts[shaded]] + .5)
+  summaries <- rows[rows$kind == "Model summary", , drop = FALSE]
+  # As on screen, a diamond spans the interval with its tallest point at the estimate.
+  diamonds <- do.call(rbind, lapply(seq_len(nrow(summaries)), function(i) data.frame(id = i,
+    x = c(summaries$LCL[i], summaries$es[i], summaries$UCL[i], summaries$es[i]), y = summaries$row[i] + c(0, .32, 0, -.32))))
+  ggplot2::ggplot(rows, ggplot2::aes(x = .data$es, y = .data$row)) +
+    ggplot2::geom_rect(data = bands, ggplot2::aes(xmin = if (ratio) 0 else -Inf, xmax = Inf, ymin = .data$ymin, ymax = .data$ymax), inherit.aes = FALSE, fill = colours$shade, colour = NA) +
+    ggplot2::geom_vline(xintercept = if (ratio) 1 else 0, colour = colours$slate, linewidth = .4) +
+    {if (nrow(summaries)) ggplot2::geom_hline(yintercept = min(summaries$row) - .5, colour = colours$ink, linewidth = .4)} +
+    ggplot2::geom_segment(data = effects, ggplot2::aes(x = .data$LCL, xend = .data$UCL, yend = .data$row), colour = colours$ink, linewidth = .4) +
+    ggplot2::geom_point(data = effects, shape = 16, size = 1.9, colour = colours$ink) +
+    {if (nrow(summaries)) ggplot2::geom_polygon(data = diamonds, ggplot2::aes(x = .data$x, y = .data$y, group = .data$id), inherit.aes = FALSE, fill = colours$accent)} +
+    # The top diamond reaches beyond the last row; keep it rather than drop it as out of range.
+    ggplot2::scale_y_continuous(breaks = rows$row, labels = rows$label, limits = c(1, capacity), expand = ggplot2::expansion(add = .8), oob = function(x, range) x,
+      sec.axis = ggplot2::dup_axis(labels = values, name = NULL)) +
+    ggplot2::scale_x_continuous(limits = limits, sec.axis = if (top_axis) ggplot2::dup_axis() else ggplot2::waiver(),
+      transform = if (ratio) "log" else "identity", breaks = if (ratio) function(x) metaUI_ratio_ticks(log(x), 6) else ggplot2::waiver(),
+      # The PDF device's default font has no true minus sign.
+      labels = function(x) { x <- format(x, trim = TRUE, drop0trailing = TRUE); if (nzchar(family)) metaUI_minus(x) else x }) +
+    ggplot2::labs(x = if (is.null(axis_title)) paste("Effect size (", scale, ")", sep = "") else metaUI_label_expr(axis_title), y = NULL) +
+    metaUI_plot_theme(colours, family) +
+    ggplot2::theme(axis.text.y = ggplot2::element_text(colour = colours$ink, hjust = 0, size = if (is.null(label_width)) 11.5 else 10.5, lineheight = .9),
+      axis.text.y.right = ggplot2::element_text(colour = colours$ink, hjust = 0, size = if (is.null(label_width)) 11 else 10),
+      panel.grid.major.y = ggplot2::element_blank(), axis.ticks = ggplot2::element_blank())
+}
+
+# Descriptive containment of each model's 90% interval, without refitting or assuming
+# custom-model coverage. A 90% CI inside the bounds is the conventional pair of one-sided
+# tests at .05 (TOST). Equality at a bound is deliberately inconclusive.
+# For odds and risk ratios (scale "OR" or "RR") the bounds are 1/bound and bound, symmetric
+# around 1 on the log scale; a bound below 1 names the same pair, so it is turned into its inverse.
+metaUI_interval_assessment <- function(estimates, bound = NULL, scale = "SMD", known_models = character()) {
+  ratio <- scale %in% c("OR", "RR")
+  if (!is.null(bound) && (length(bound) != 1L || !is.numeric(bound) || !is.finite(bound) ||
+      bound <= 0 || (scale == "r" && bound >= 1) || (ratio && bound == 1)))
+    stop(if (scale == "r") "Enter a bound strictly between 0 and 1 for r." else if (ratio) "Enter a ratio above 1 (or below 1); 1 means no effect." else "Enter a positive finite bound.")
+  if (ratio && !is.null(bound)) bound <- max(bound, 1 / bound)
+  lower <- if ("LCL90" %in% names(estimates)) estimates$LCL90 else rep(NA_real_, nrow(estimates))
+  upper <- if ("UCL90" %in% names(estimates)) estimates$UCL90 else rep(NA_real_, nrow(estimates))
+  valid <- estimates$status == "ok" & is.finite(lower) & is.finite(upper) & lower <= upper & (!ratio | lower > 0)
+  threshold <- rep(NA_real_, nrow(estimates))
+  # The narrowest bound that holds the interval: on the log scale for ratios.
+  threshold[valid] <- if (ratio) exp(pmax(abs(log(lower[valid])), abs(log(upper[valid])))) else pmax(abs(lower[valid]), abs(upper[valid]))
+  assessment <- rep("Not assessed", nrow(estimates))
+  assessment[valid] <- "No bound chosen"
+  if (!is.null(bound)) {
+    region <- metaUI_bounds(bound, ratio)
+    assessment[valid] <- "Inconclusive"
+    assessment[valid & lower > region[1] & upper < region[2]] <- "Interval within bounds"
+    assessment[valid & lower > region[2]] <- if (ratio) "Exceeds upper bound" else "Exceeds positive bound"
+    assessment[valid & upper < region[1]] <- if (ratio) "Exceeds lower bound" else "Exceeds negative bound"
+  }
+  bayesian <- if ("interval_type" %in% names(estimates)) grepl("credible", estimates$interval_type) else rep(FALSE, nrow(estimates))
+  data.frame(Model = estimates$Model, bound = rep(if (is.null(bound)) NA_real_ else bound, nrow(estimates)),
+    scale = rep(scale, nrow(estimates)), assessment = assessment, threshold = threshold,
+    interval = ifelse(estimates$status != "ok", "Not estimated", ifelse(!valid, "No 90% interval", ifelse(bayesian, "90% central credible interval (prior-dependent)",
+      ifelse(estimates$Model %in% known_models, "90% CI", "Author-defined 90% interval; error rate unknown")))))
+}
+
+# LEAVE ONE STUDY OUT -----------------------------------------------------------------------------
+# What leaving out each study needs from an intercept-only metafor fit whose variance components are
+# held at their full-data estimates. With M the model's marginal covariance (sampling error plus random
+# effects) and no covariance between studies, each study s contributes a = 1'M_s^-1 1, c = 1'M_s^-1 y_s
+# and d = y_s'M_s^-1 y_s; without s, the estimate is the exact GLS solution (C - c) / (A - a). Blocks
+# are kept only when they reproduce the fitted estimate and the reported interval; otherwise the reason.
+metaUI_loo_blocks <- function(fit, x, reported) {
+  unsupported <- function(reason) list(reason = reason)
+  if (!inherits(fit, c("rma.uni", "rma.mv")) || inherits(fit, c("robust.rma", "rma.uni.trimfill", "rma.uni.selmodel")) || !is.null(fit$k0) || !is.null(fit$weights))
+    return(unsupported("not a metafor rma.uni or rma.mv model with model-based weights and intervals"))
+  if (NCOL(fit$X) != 1L || any(fit$X != 1)) return(unsupported("the model has moderators"))
+  full <- as.numeric(fit$yi.f)
+  if (length(full) != nrow(x) || length(fit$not.na) != nrow(x) || any(abs(full - x$metaUI__effect_size) > 1e-12, na.rm = TRUE))
+    return(unsupported("the model's rows could not be matched to the selected studies"))
+  y <- as.numeric(fit$yi)
+  cluster <- as.character(x$metaUI__study_id)[fit$not.na]
+  groups <- split(seq_along(y), factor(cluster, levels = unique(cluster)))
+  if (inherits(fit, "rma.uni")) {
+    m <- fit$vi + fit$tau2
+    solved <- cbind(1 / m, y / m)
+  } else {
+    # Nonzero entries of M, from metafor's sparse (Matrix) or dense matrix; none may link two studies.
+    M <- fit$M
+    if (is.matrix(M)) { entries <- which(M != 0, arr.ind = TRUE); rows <- entries[, 1]; cols <- entries[, 2] } else {
+      triplets <- methods::as(M, "TsparseMatrix"); rows <- triplets@i + 1L; cols <- triplets@j + 1L
+    }
+    if (any(cluster[rows] != cluster[cols])) return(unsupported("effects from different studies are correlated in this model"))
+    # M^-1 [1, y] in one solve; block by block when M is dense, so the cost stays per study.
+    solved <- if (is.matrix(M)) {
+      out <- matrix(0, length(y), 2L)
+      for (idx in groups) out[idx, ] <- solve(M[idx, idx, drop = FALSE], cbind(1, y[idx]))
+      out
+    } else as.matrix(solve(M, cbind(1, y)))
+  }
+  sums <- rowsum(cbind(solved, y * solved[, 2]), factor(cluster, levels = names(groups)))
+  blocks <- data.frame(study = names(groups), n = lengths(groups), a = sums[, 1], c = sums[, 2], d = sums[, 3], row.names = NULL)
+  kind <- if (fit$test == "z") "none" else if (inherits(fit, "rma.uni") || identical(fit$dfs, "residual")) "effects" else
+    if (fit$ddf[[1]] == length(groups) - 1) "studies" else if (fit$ddf[[1]] == length(y) - 1) "effects" else ""
+  if (!nzchar(kind) || !fit$test %in% c("z", "t", "knha", "adhoc")) return(unsupported("its degrees of freedom could not be updated"))
+  loo <- list(blocks = blocks, test = fit$test, df = kind, level = fit$level, reason = NULL)
+  check <- metaUI_loo_estimates(loo, leave = FALSE)
+  close <- function(a, b) length(b) == 1L && is.finite(b) && abs(a - b) <= 1e-6 * max(1, abs(b))
+  if (!close(check$es, as.numeric(fit$b)) || !close(check$es, unname(reported[1])) || !close(check$LCL, unname(reported[2])) || !close(check$UCL, unname(reported[3])))
+    return(unsupported("its estimate or interval could not be reproduced from the fitted model"))
+  loo
+}
+
+# The units left out: studies, or sources when `groups` maps study ids to source labels (a study
+# without a label is a source of its own, marked when its id is also the label of a source).
+metaUI_loo_unit_of <- function(studies, groups = NULL) {
+  studies <- as.character(studies)
+  if (is.null(groups)) return(studies)
+  unit <- unname(as.character(groups[studies]))
+  missing <- is.na(unit) | !nzchar(unit)
+  named <- unique(stats::na.omit(unname(as.character(groups))))
+  unit[missing] <- ifelse(studies[missing] %in% named, paste0(studies[missing], " (study without a source)"), studies[missing])
+  unit
+}
+
+# The interval label of a model, as in the Summary: "95% CI" for confidence intervals, otherwise
+# (credible or author-defined intervals) "95% interval".
+metaUI_loo_interval_label <- function(type) if (length(type) && !is.na(type[1]) && !grepl("^Confidence", type[1])) "95% interval" else "95% CI"
+
+# Estimates without each study, or each source with `groups` (leave = TRUE), or for all studies,
+# on the fitting scale. Leaving out a source drops all its studies at once.
+metaUI_loo_estimates <- function(loo, leave = TRUE, groups = NULL) {
+  b <- loo$blocks
+  unit <- metaUI_loo_unit_of(b$study, groups)
+  unit <- factor(unit, levels = unique(unit))
+  u <- rowsum(as.matrix(b[c("n", "a", "c", "d")]), unit, reorder = FALSE)
+  m <- as.vector(table(unit))
+  drop <- function(column) sum(column) - if (leave) column else 0
+  A <- drop(u[, "a"]); C <- drop(u[, "c"]); D <- drop(u[, "d"])
+  effects <- drop(u[, "n"]); studies <- nrow(b) - if (leave) m else 0
+  es <- C / A
+  variance <- 1 / A
+  ddf <- switch(loo$df, none = rep(Inf, length(es)), effects = effects - 1, studies = studies - 1)
+  if (loo$test %in% c("knha", "adhoc")) {
+    s2 <- pmax(D - C^2 / A, 0) / ddf
+    variance <- variance * if (loo$test == "adhoc") pmax(1, s2) else s2
+  }
+  crit <- if (loo$test == "z") stats::qnorm(1 - loo$level / 2) else suppressWarnings(stats::qt(1 - loo$level / 2, ddf))
+  crit[!is.finite(crit) | ddf < 1] <- NA_real_
+  data.frame(study = if (leave) rownames(u) else "All", studies = if (leave) m else nrow(b), effects = if (leave) u[, "n"] else sum(b$n),
+    es = es, se = sqrt(variance), LCL = es - crit * sqrt(variance), UCL = es + crit * sqrt(variance), row.names = NULL)
+}
+
+# The full-refit route: the model's own code run again without each study, so that variance
+# components are re-estimated, and with them the prediction interval and tau (fitting scale). Works
+# for any model. Units are studies, or sources with `groups` (see metaUI_loo_unit_of). `studies`
+# limits the refits to these units (all by default); they stop once `budget` seconds have passed, so
+# the result may cover only the first units. `progress` is called after each refit with the number
+# done and the number asked for.
+metaUI_loo_refit <- function(df, spec, correlation = .6, aggregation = "unweighted", studies = NULL, budget = Inf, progress = NULL, groups = NULL, prediction_level = 95) {
+  ids <- as.character(df$metaUI__study_id)
+  units <- metaUI_loo_unit_of(ids, groups)
+  if (is.null(studies)) studies <- unique(units)
+  started <- proc.time()[["elapsed"]]
+  rows <- list()
+  for (i in seq_along(studies)) {
+    out <- units == studies[i]
+    # Leaving out a whole source can leave too few studies to fit; that omission is reported as not estimated.
+    row <- if (length(unique(ids[!out])) < 2L) data.frame(status = "failed", reason = "fewer than two studies remain", interval_type = NA_character_) else
+      tryCatch(metaUI_fit_models(df[!out, , drop = FALSE], spec, correlation, aggregation, prediction_level)$table,
+        error = function(e) data.frame(status = "failed", reason = conditionMessage(e), interval_type = NA_character_))
+    value <- function(column) if (row$status == "ok") row[[column]] else NA_real_
+    rows[[i]] <- data.frame(study = studies[i], studies = length(unique(ids[out])), effects = sum(out), es = value("fit_es"),
+      LCL = value("fit_LCL"), UCL = value("fit_UCL"), se = value("fit_se"), PI_LCL = value("fit_PI_LCL"), PI_UCL = value("fit_PI_UCL"), tau = value("tau"),
+      status = row$status, reason = row$reason, interval_type = row$interval_type, row.names = NULL)
+    if (!is.null(progress)) progress(i, length(studies))
+    if (proc.time()[["elapsed"]] - started > budget) break
+  }
+  out <- if (length(rows)) do.call(rbind, rows) else data.frame(study = character(), studies = integer(), effects = integer(), es = numeric(), LCL = numeric(), UCL = numeric(),
+    se = numeric(), PI_LCL = numeric(), PI_UCL = numeric(), tau = numeric(), status = character(), reason = character(), interval_type = character())
+  attr(out, "seconds") <- proc.time()[["elapsed"]] - started
+  out
+}
+
+# The visitor's table: the estimate with each study (or source) left out, on the display scale, sorted
+# by how far it moves. `change_se` is that move in standard errors of the full estimate (fitting
+# scale). Flags mark whether the interval stops (or starts) excluding zero, and whether the estimate
+# moves across the visitor's bound (display scale), compared with all studies. `full` holds es, LCL
+# and UCL, and where known se, PI_LCL, PI_UCL and tau, on the fitting scale. Refits also give each
+# prediction interval (display scale) and tau (fitting scale).
+# The visitor's bound on the display scale (metaUI_bounds: -b to b, or 1/b to b for ratios), whether an
+# estimate lies beyond it (on the bound counts as beyond), and how the text names it.
+metaUI_loo_bound <- function(bound, ratio = FALSE) {
+  band <- metaUI_bounds(bound, ratio)
+  list(band = band, outside = function(x) x <= band[1] | x >= band[2],
+    label = if (ratio) paste0(format(signif(band[1], 3)), "\u2013", format(signif(band[2], 3))) else paste0("\u00b1", format(bound)),
+    beyond = if (ratio) "outside" else "beyond")
+}
+
+metaUI_leave_one_out <- function(estimates, full, df, bound = NULL) {
+  show <- function(x) metaUI_show(x, df)
+  ratio <- isTRUE(metaUI_scale(df$metaUI__es_type[1])$ratio)
+  # Intervals are compared with the null on the fitting scale, where it is 0 for every effect size.
+  excludes_zero <- function(lcl, ucl) is.finite(lcl) & is.finite(ucl) & (lcl > 0 | ucl < 0)
+  full_se <- if ("se" %in% names(full)) unname(full[["se"]]) else NA_real_
+  out <- data.frame(study = estimates$study, studies = if (is.null(estimates$studies)) 1L else estimates$studies, effects = estimates$effects,
+    es = show(estimates$es), LCL = show(estimates$LCL), UCL = show(estimates$UCL), row.names = NULL)
+  out$change <- out$es - show(full[["es"]])
+  out$change_se <- if (isTRUE(is.finite(full_se) && full_se > 0)) (estimates$es - full[["es"]]) / full_se else NA_real_
+  if (!is.null(estimates$PI_LCL)) { out$PI_LCL <- show(estimates$PI_LCL); out$PI_UCL <- show(estimates$PI_UCL); out$tau <- estimates$tau }
+  # A study whose omission could not be estimated has no flags (NA), rather than "no change".
+  estimated <- is.finite(out$es)
+  out$significance_changes <- ifelse(estimated & is.finite(estimates$LCL) & is.finite(full[["LCL"]]),
+    excludes_zero(estimates$LCL, estimates$UCL) != excludes_zero(full[["LCL"]], full[["UCL"]]), NA)
+  out$crosses_bound <- if (is.null(bound)) NA else { b <- metaUI_loo_bound(bound, ratio); ifelse(estimated, b$outside(out$es) != b$outside(show(full[["es"]])), NA) }
+  out$status <- if (is.null(estimates$status)) ifelse(estimated, "ok", "not estimated") else estimates$status
+  out$reason <- if (is.null(estimates$reason)) NA_character_ else estimates$reason
+  out <- out[order(-abs(out$change), out$study), , drop = FALSE]
+  rownames(out) <- NULL
+  out
+}
+
+# The visitor's view of metaUI_leave_one_out(): the estimate with all studies, then the first `show`
+# rows (largest change first), drawn on the axis of the model table. `full` is on the display scale;
+# ratios (odds and risk ratios) are drawn on a log axis around 1.
+metaUI_loo_html <- function(table, full, axis_title = "Effect size", bound = NULL, show = 10L, unit = "study", interval = "95% CI", ratio = FALSE) {
+  rows <- utils::head(table, show)
+  null <- if (ratio) 1 else 0
+  digits <- metaUI_digits(c(full[["LCL"]], table$LCL), c(full[["UCL"]], table$UCL))
+  # Where a row is flagged for including or excluding the null, its bounds get the decimals that keep
+  # them from rounding onto it, so that the flag can be checked against the numbers.
+  near <- c(full[["LCL"]], full[["UCL"]], rows$LCL[rows$significance_changes %in% TRUE], rows$UCL[rows$significance_changes %in% TRUE])
+  near <- near[is.finite(near) & near != null]
+  while (digits < 6L && any(round(near, digits) == null)) digits <- digits + 1L
+  fmt <- function(x) if (!is.finite(x)) "" else metaUI_minus(formatC(x, format = "f", digits = digits))
+  # Changes are small beside the estimates, so they get one more decimal.
+  signed <- function(x, d = digits + 1L) if (!is.finite(x)) "" else paste0(if (round(x, d) > 0) "+" else "", metaUI_minus(formatC(x, format = "f", digits = d)))
+  # The change in standard errors of the full estimate, beneath the change itself.
+  change <- function(x, se) paste0(signed(x), if (isTRUE(is.finite(se))) paste0('<span class="metaui-row-note metaui-loo-se">(', signed(se, 2L), " SE)</span>") else "")
+  label <- if (unit == "source") "Source left out" else "Study left out"
+  b <- if (!is.null(bound)) metaUI_loo_bound(bound, ratio)
+  scale <- metaUI_track_scale(c(full[["es"]], full[["LCL"]], full[["UCL"]], rows$es, rows$LCL, rows$UCL, b$band), ratio)
+  bracket <- function(lcl, ucl) if (is.finite(lcl) && is.finite(ucl)) paste0("[", fmt(lcl), ", ", fmt(ucl), "]") else ""
+  excludes <- is.finite(full[["LCL"]]) && (full[["LCL"]] > null || full[["UCL"]] < null)
+  line <- function(label, es, lcl, ucl, change, class = "") paste0("<tr", class, "><td>", label,
+    '</td><td class="num">', fmt(es), '</td><td class="num">', bracket(lcl, ucl), '</td><td class="num metaui-k">', change,
+    '</td><td class="metaui-unit"></td><td class="metaui-track-cell">', metaUI_track_row(scale, es, lcl, ucl, b$band, ref = full[["es"]]), "</td></tr>")
+  body <- vapply(seq_len(nrow(rows)), function(i) {
+    row <- rows[i, ]
+    flags <- c(if (!is.finite(row$es)) paste("not estimated without this", unit),
+      if (isTRUE(row$significance_changes)) paste(interval, if (excludes) "now includes" else "now excludes", null),
+      if (isTRUE(row$crosses_bound)) paste("estimate now", if (b$outside(row$es)) b$beyond else "within", b$label))
+    line(paste0(htmltools::htmlEscape(row$study), '<span class="metaui-row-note metaui-loo-count">', if (isTRUE(row$studies > 1L)) paste0(row$studies, " studies, ") else "",
+      format(row$effects, big.mark = ","), if (row$effects == 1L) " effect" else " effects", "</span>",
+      if (length(flags)) paste0('<span class="metaui-row-note">', paste(flags, collapse = "; "), "</span>")),
+      row$es, row$LCL, row$UCL, change(row$change, row$change_se))
+  }, character(1))
+  paste0('<table class="table metaui-estimates metaui-models metaui-custom metaui-loo"><thead><tr data-head="', label, ', estimate [', interval, '], change"><th>', label, '</th><th class="num">Estimate</th><th class="num">', interval, '</th><th class="num metaui-k">Change</th><th></th><th class="metaui-track-cell">',
+    metaUI_track_axis(scale, axis_title), "</th></tr></thead><tbody>",
+    line(if (unit == "source") "None (all sources)" else "None (all studies)", full[["es"]], full[["LCL"]], full[["UCL"]], "", ' class="metaui-primary-row"'),
+    paste(body, collapse = ""), '</tbody><tfoot class="metaui-phone-axis"><tr><td colspan="5"></td><td class="metaui-track-cell">', metaUI_track_axis(scale, axis_title), "</td></tr></tfoot></table>")
+}

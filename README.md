@@ -17,15 +17,18 @@ The materials are best accessible through the [webpage](https://lukaswallrich.gi
 
 ## Shiny app deployment
 
-The [live app](https://lukaswallrich.shinyapps.io/diversity_meta/) is deployed from `web_app/shiny_code` to the `lukaswallrich` account on shinyapps.io (app ID `11790098`). The deployment record is in `web_app/shiny_code/rsconnect/shinyapps.io/lukaswallrich/diversity_meta.dcf`. GitHub pushes do not automatically redeploy the app.
+The [live app](https://lukaswallrich.shinyapps.io/diversity_meta/) is built with [metaUI](https://github.com/LukasWallrich/metaUI) by `web_app/build_metaui_app.R`, which writes the app to `web_app/metaui_app`. It is deployed to the `lukaswallrich` account on shinyapps.io (app ID `11790098`). GitHub pushes do not automatically redeploy the app.
 
-`web_app/generate_app.Rmd` generates the app. Keep its citation, contact, and data links in step with the About section in `web_app/shiny_code/ui.R` so regeneration preserves these details.
+The app fits the paper's main model (correlated and hierarchical effects, on the attenuation-corrected r scale) and reports 80% prediction intervals, as in the paper. Building needs metaUI 0.2.0.9017 or later; the built app needs only the CRAN packages listed in `web_app/metaui_app/dependencies.csv`.
 
-After configuring the shinyapps.io account locally, deploy from the repository root:
+The app first published with the paper was generated with metaUI 0.1.2 by `web_app/generate_app.Rmd` and then edited by hand. Its code is preserved at git tag `app-metaui-0.1.2`. `web_app/build_references.R` builds `web_app/references.rds`, which links each source to its reference.
+
+Build and deploy from the repository root:
 
 ```r
+source("web_app/build_metaui_app.R")
 rsconnect::deployApp(
-  appDir = "web_app/shiny_code",
+  appDir = "web_app/metaui_app",
   appName = "diversity_meta",
   appId = "11790098",
   account = "lukaswallrich",
