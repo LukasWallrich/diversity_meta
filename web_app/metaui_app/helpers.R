@@ -350,8 +350,22 @@ metaUI_reference_html <- function(reference, bibtex = NULL) {
       if (start > 0 && end > start + 3L) span <- c(start + 3L, end - 1L)
     }
   }
-  link <- function(x) gsub("(https?://[^[:space:]<]+?)([.,;]?)(?=[[:space:]]|$)", "<a href=\"\\1\" target=\"_blank\" rel=\"noopener\">\\1</a>\\2", x, perl = TRUE)
-  esc <- function(x) link(htmltools::htmlEscape(x))
+  link <- function(x) {
+    matches <- gregexpr("https?://[^[:space:]<>\"']+", x, perl = TRUE)
+    m <- regmatches(x, matches)[[1]]
+    if (!length(m)) return(htmltools::htmlEscape(x))
+    parts <- regmatches(x, matches, invert = TRUE)[[1]]
+    out <- htmltools::htmlEscape(parts[1])
+    for (k in seq_along(m)) {
+      url <- sub("[.,;]+$", "", m[k])
+      trail <- substring(m[k], nchar(url) + 1L)
+      out <- paste0(out, '<a href="', htmltools::htmlEscape(url, attribute = TRUE),
+        '" target="_blank" rel="noopener">', htmltools::htmlEscape(url), "</a>",
+        htmltools::htmlEscape(trail), htmltools::htmlEscape(parts[k + 1L]))
+    }
+    out
+  }
+  esc <- function(x) link(x)
   if (is.null(span)) return(esc(reference))
   paste0(esc(substring(reference, 1L, span[1] - 1L)), "<i>", esc(substring(reference, span[1], span[2])), "</i>", esc(substring(reference, span[2] + 1L)))
 }
@@ -360,32 +374,49 @@ metaUI_copy_icon <- '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden
 
 # Visitor-facing study details from the authors' study information (see fetch_study_metadata()).
 # Returns HTML strings, one per row of `info`; every value is escaped.
+# Shared APA 7 citation + copy-button HTML paragraph for a single row of `study_info`.
+metaUI_study_ref_html <- function(info, i, extra_class = NULL, allow_empty = FALSE) {
+  get <- function(name) {
+    value <- if (name %in% names(info)) info[[name]][i] else NA
+    if (is.na(value) || !nzchar(value)) NULL else as.character(value)
+  }
+  raw_url <- get("url")
+  link <- if (!is.null(get("doi"))) paste0("https://doi.org/", get("doi"))
+    else if (!is.null(raw_url) && grepl("^https?://", raw_url, ignore.case = TRUE)) raw_url else NULL
+  # APA 7: Authors (year). Title. Journal, volume(issue), pages. DOI link -- punctuation controlled here.
+  esc <- function(x) htmltools::htmlEscape(x)
+  stop_ <- function(x) if (grepl("[.?!]$", x)) x else paste0(x, ".")
+  pages <- if (!is.null(get("pages"))) gsub("([0-9])-([0-9])", "\\1\u2013\\2", get("pages"))
+  venue <- paste0(if (!is.null(get("volume"))) paste0("<i>", esc(get("volume")), "</i>"),
+    if (!is.null(get("issue"))) paste0("(", esc(get("issue")), ")"))
+  # The authors' own wording of a reference comes first, as in metaUI_study_reference().
+  reference <- if (!is.null(get("reference"))) paste0(metaUI_reference_html(get("reference"), get("bibtex")),
+    if (!is.null(link) && !grepl(link, get("reference"), fixed = TRUE)) paste0(" ", as.character(htmltools::tags$a(href = link, target = "_blank", rel = "noopener", link))))
+  else paste0(
+    if (!is.null(get("authors"))) paste0(esc(metaUI_apa_authors(get("authors"))), " "),
+    if (!is.null(get("year"))) paste0("(", esc(get("year")), "). "),
+    if (!is.null(get("title"))) paste0("<span class=\"metaui-study-title\">", esc(stop_(get("title"))), "</span> "),
+    if (!is.null(get("journal"))) paste0("<i>", esc(get("journal")), "</i>",
+      if (length(venue) && nzchar(venue)) paste0(", ", venue), if (!is.null(pages)) paste0(", ", esc(pages)), ". "),
+    if (!is.null(link)) as.character(htmltools::tags$a(href = link, target = "_blank", rel = "noopener", link)))
+  if (!length(reference) || !nzchar(trimws(reference))) {
+    if (!allow_empty) return("")
+    reference <- ""
+  }
+  cls <- paste(c("metaui-study-ref", extra_class), collapse = " ")
+  paste0("<p class=\"", cls, "\"><span class=\"metaui-study-cite\">", reference, "</span> ",
+    "<button type=\"button\" class=\"metaui-copy-ref\" aria-label=\"Copy reference\" title=\"Copy reference\">",
+    metaUI_copy_icon, "</button><span class=\"metaui-copy-status\" role=\"status\"></span></p>")
+}
+
 metaUI_study_details <- function(info) {
   vapply(seq_len(nrow(info)), function(i) {
     get <- function(name) {
       value <- if (name %in% names(info)) info[[name]][i] else NA
       if (is.na(value) || !nzchar(value)) NULL else as.character(value)
     }
-    link <- if (!is.null(get("doi"))) paste0("https://doi.org/", get("doi")) else get("url")
-    # APA 7: Authors (year). Title. Journal, volume(issue), pages. DOI link -- punctuation controlled here.
     esc <- function(x) htmltools::htmlEscape(x)
-    stop_ <- function(x) if (grepl("[.?!]$", x)) x else paste0(x, ".")
-    pages <- if (!is.null(get("pages"))) gsub("([0-9])-([0-9])", "\\1\u2013\\2", get("pages"))
-    venue <- paste0(if (!is.null(get("volume"))) paste0("<i>", esc(get("volume")), "</i>"),
-      if (!is.null(get("issue"))) paste0("(", esc(get("issue")), ")"))
-    # The authors' own wording of a reference comes first, as in metaUI_study_reference().
-    reference <- if (!is.null(get("reference"))) paste0(metaUI_reference_html(get("reference"), get("bibtex")),
-      if (!is.null(link) && !grepl(link, get("reference"), fixed = TRUE)) paste0(" ", as.character(htmltools::tags$a(href = link, target = "_blank", rel = "noopener", link))))
-    else paste0(
-      if (!is.null(get("authors"))) paste0(esc(metaUI_apa_authors(get("authors"))), " "),
-      if (!is.null(get("year"))) paste0("(", esc(get("year")), "). "),
-      if (!is.null(get("title"))) paste0("<span class=\"metaui-study-title\">", esc(stop_(get("title"))), "</span> "),
-      if (!is.null(get("journal"))) paste0("<i>", esc(get("journal")), "</i>",
-        if (length(venue) && nzchar(venue)) paste0(", ", venue), if (!is.null(pages)) paste0(", ", esc(pages)), ". "),
-      if (!is.null(link)) as.character(htmltools::tags$a(href = link, target = "_blank", rel = "noopener", link)))
-    reference <- paste0("<p class=\"metaui-study-ref\"><span class=\"metaui-study-cite\">", reference, "</span> ",
-      "<button type=\"button\" class=\"metaui-copy-ref\" aria-label=\"Copy reference\" title=\"Copy reference\">",
-      metaUI_copy_icon, "</button><span class=\"metaui-copy-status\" role=\"status\"></span></p>")
+    reference <- metaUI_study_ref_html(info, i, allow_empty = TRUE)
     abstract <- get("abstract")
     licence <- get("abstract_licence")
     # Crossref gives a licence URL; OpenAlex a code such as "cc-by".
@@ -806,15 +837,143 @@ metaUI_selected_references <- function(info, studies) {
   out[order(tolower(key[keep])), , drop = FALSE]
 }
 
-# Effect-list cells: escaped study labels, as disclosure buttons where study details exist,
-# and the details HTML for the hidden column that metaui.js shows as a child row.
+# Effect-list metadata lookup: keeps `label` as plain text (so server-side DataTables search
+# and sort operate strictly on study/source names, never button HTML), and returns `ref_title`
+# (hover citation) and `details` (popover HTML) for hidden DataTables columns.
+# `ids` may be a character vector (one study ID per row) or a list of character vectors
+# (for source rows spanning multiple studies, deduplicating by DOI/URL/reference and keeping
+# the most complete metadata entry when duplicates exist).
 metaUI_study_cells <- function(labels, ids, info, details_html, reference_text) {
-  index <- match(as.character(ids), info$study)
-  # Built as strings: thousands of rows, and tag objects take a second or more.
-  escaped <- htmltools::htmlEscape(as.character(labels))
-  label <- ifelse(is.na(index), escaped, sprintf('<button type="button" class="metaui-study-toggle" aria-expanded="false" title="%s">%s</button>',
-    htmltools::htmlEscape(as.character(reference_text[index]), attribute = TRUE), escaped))
-  list(label = label, details = ifelse(is.na(index), "", details_html[index]))
+  plain <- as.character(labels)
+  n <- length(plain)
+  if (is.null(info) || !nrow(info) || !n) {
+    return(list(label = plain, ref_title = rep("", n), details = rep("", n)))
+  }
+  if (!is.list(ids)) {
+    index <- match(as.character(ids), info$study)
+    return(list(
+      label = plain,
+      ref_title = ifelse(is.na(index), "", as.character(reference_text[index])),
+      details = ifelse(is.na(index), "", as.character(details_html[index]))
+    ))
+  }
+  doi_col <- if ("doi" %in% names(info)) tolower(trimws(as.character(info$doi))) else rep(NA_character_, nrow(info))
+  url_col <- if ("url" %in% names(info)) trimws(as.character(info$url)) else rep(NA_character_, nrow(info))
+  abs_col <- if ("abstract" %in% names(info)) !is.na(info$abstract) & nzchar(trimws(as.character(info$abstract))) else rep(FALSE, nrow(info))
+  id_key <- function(h) {
+    if (!is.na(doi_col[h]) && nzchar(doi_col[h])) return(paste0("doi:", doi_col[h]))
+    if (!is.na(url_col[h]) && nzchar(url_col[h])) return(paste0("url:", url_col[h]))
+    if (!is.na(reference_text[h]) && nzchar(trimws(reference_text[h]))) return(paste0("ref:", tolower(trimws(reference_text[h]))))
+    paste0("html:", details_html[h])
+  }
+  ref_title <- rep("", n)
+  details <- rep("", n)
+  for (i in seq_len(n)) {
+    hits <- unique(stats::na.omit(match(as.character(ids[[i]]), info$study)))
+    if (!length(hits)) next
+    keys <- vapply(hits, id_key, character(1))
+    best <- vapply(unique(keys), function(k) {
+      grp <- hits[keys == k]
+      scores <- as.numeric(abs_col[grp]) * 1e6 + nchar(as.character(details_html[grp]))
+      grp[which.max(scores)]
+    }, integer(1))
+    rt <- as.character(reference_text[best])
+    ref_title[i] <- paste(unique(rt[!is.na(rt) & nzchar(rt)]), collapse = " | ")
+    details[i] <- paste(as.character(details_html[best]), collapse = '<hr class="metaui-study-sep">')
+  }
+  list(label = plain, ref_title = ref_title, details = details)
+}
+
+# Full details HTML and accessible summary for each outlier effect in Outlier diagnostics.
+# Returns list(title, html, summary) with one entry per row of `outliers`.
+metaUI_outlier_details <- function(outliers, df, scale_label = "Effect size", value_bounds = NULL,
+                                   study_info = NULL) {
+  n_rows <- nrow(outliers)
+  if (!n_rows) return(list(title = character(), html = character(), summary = character()))
+  esc <- function(x) htmltools::htmlEscape(as.character(x))
+  shown <- metaUI_show(outliers$metaUI__effect_size, df)
+  lower <- metaUI_show(outliers$metaUI__effect_size - stats::qnorm(.975) * outliers$metaUI__se, df)
+  upper <- metaUI_show(outliers$metaUI__effect_size + stats::qnorm(.975) * outliers$metaUI__se, df)
+  if (!is.null(value_bounds)) {
+    lower <- pmin(pmax(lower, value_bounds[1]), value_bounds[2])
+    upper <- pmin(pmax(upper, value_bounds[1]), value_bounds[2])
+  }
+  two <- function(x) metaUI_minus(formatC(x, format = "f", digits = 2))
+  z <- outliers$metaUI__es_z
+  has_n <- "metaUI__N" %in% names(outliers)
+  has_es_label <- "metaUI__es_label" %in% names(outliers)
+  has_effect_id <- "metaUI__effect_id" %in% names(outliers)
+  has_article <- "metaUI__article_label" %in% names(outliers)
+  has_url <- "metaUI__url" %in% names(outliers)
+  filter_cols <- grep("^metaUI__filter_", names(outliers), value = TRUE)
+  study_counts <- table(as.character(df$metaUI__study_id))
+  info_idx <- if (!is.null(study_info) && nrow(study_info)) match(as.character(outliers$metaUI__study_id), study_info$study) else rep(NA_integer_, n_rows)
+
+  ref_html_for <- function(idx) {
+    if (is.na(idx)) return("")
+    metaUI_study_ref_html(study_info, idx, extra_class = "metaui-outlier-ref", allow_empty = FALSE)
+  }
+
+  titles <- character(n_rows)
+  htmls <- character(n_rows)
+  summaries <- character(n_rows)
+  for (i in seq_len(n_rows)) {
+    study <- as.character(outliers$metaUI__study_id[i])
+    es_lbl <- if (has_es_label && !is.na(outliers$metaUI__es_label[i]) && nzchar(trimws(as.character(outliers$metaUI__es_label[i])))) {
+      trimws(as.character(outliers$metaUI__es_label[i]))
+    } else if (has_effect_id && !is.na(outliers$metaUI__effect_id[i]) && nzchar(as.character(outliers$metaUI__effect_id[i])) &&
+        isTRUE(study_counts[[study]] > 1L)) {
+      paste("Effect", as.character(outliers$metaUI__effect_id[i]))
+    } else ""
+    src_lbl <- if (has_article && !is.na(outliers$metaUI__article_label[i]) && nzchar(trimws(as.character(outliers$metaUI__article_label[i])))) {
+      trimws(as.character(outliers$metaUI__article_label[i]))
+    } else ""
+    n_val <- if (has_n && is.finite(outliers$metaUI__N[i])) format(round(outliers$metaUI__N[i], 1), big.mark = ",", trim = TRUE) else ""
+    es_txt <- paste0(two(shown[i]), " [", two(lower[i]), ", ", two(upper[i]), "]")
+    z_txt <- two(z[i])
+
+    titles[i] <- if (nzchar(es_lbl)) paste0(study, " \u2014 ", es_lbl) else study
+    summaries[i] <- paste0(titles[i], ": ", es_txt,
+      if (nzchar(n_val)) paste0(", N = ", n_val) else "", ", z = ", z_txt)
+
+    core_items <- c(
+      paste0("<dt>Study</dt><dd>", esc(study), "</dd>"),
+      if (nzchar(es_lbl)) paste0("<dt>Effect</dt><dd>", esc(es_lbl), "</dd>"),
+      paste0("<dt>", esc(scale_label), " [95% CI]</dt><dd>", esc(es_txt), "</dd>"),
+      paste0("<dt><i>z</i>-score</dt><dd>", esc(z_txt), "</dd>"),
+      if (nzchar(n_val)) paste0("<dt><i>N</i></dt><dd>", esc(n_val), "</dd>")
+    )
+    mod_items <- if (length(filter_cols)) vapply(filter_cols, function(col) {
+      nm <- sub("^metaUI__filter_", "", col)
+      v <- outliers[[col]][i]
+      val_txt <- if (is.na(v)) "(Missing)" else if (is.numeric(v)) metaUI_minus(format(round(v, 2), trim = TRUE)) else as.character(v)
+      paste0("<dt>", esc(nm), "</dt><dd>", esc(val_txt), "</dd>")
+    }, character(1)) else character()
+
+    ref_block <- ref_html_for(info_idx[i])
+    if (!nzchar(ref_block)) {
+      url_val <- if (has_url && !is.na(outliers$metaUI__url[i]) && grepl("^https?://", as.character(outliers$metaUI__url[i]), ignore.case = TRUE)) as.character(outliers$metaUI__url[i]) else ""
+      if (nzchar(src_lbl) || nzchar(url_val)) {
+        cite_inner <- paste0(
+          if (nzchar(src_lbl)) esc(src_lbl),
+          if (nzchar(src_lbl) && nzchar(url_val)) " \u00b7 ",
+          if (nzchar(url_val)) as.character(htmltools::tags$a(href = url_val, target = "_blank", rel = "noopener", url_val))
+        )
+        ref_block <- paste0('<p class="metaui-study-ref metaui-outlier-ref"><span class="metaui-study-cite">',
+          cite_inner, '</span> <button type="button" class="metaui-copy-ref" aria-label="Copy reference" title="Copy reference">',
+          metaUI_copy_icon, '</button><span class="metaui-copy-status" role="status"></span></p>')
+      }
+    }
+
+    htmls[i] <- paste0(
+      '<div class="metaui-outlier-card">',
+      if (nzchar(ref_block)) ref_block else "",
+      '<dl class="metaui-outlier-dl">', paste(core_items, collapse = ""), "</dl>",
+      if (length(mod_items)) paste0('<h5 class="metaui-outlier-sub">Moderators</h5><dl class="metaui-outlier-dl metaui-outlier-mods">', paste(mod_items, collapse = ""), "</dl>") else "",
+      "</div>"
+    )
+  }
+  list(title = titles, html = htmls, summary = summaries)
 }
 
 # Notes for authors. metaUI::preview_app() sets this option while it runs the app; published

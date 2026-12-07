@@ -168,26 +168,116 @@
    rows on mousedown, so that event is stopped (in the capture phase) for the toggle. */
 (function ($) {
   'use strict';
-  var counter = 0;
-  // DataTables selects rows on mousedown; study toggles and the details below them must not.
+  var activeButton = null, popover = null;
+  function escHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  window.metaUI_render_ref = function (data, type, row) {
+    if (type !== 'display') return data;
+    var label = escHtml(data);
+    var details = row && row[row.length - 1];
+    if (!details) return label;
+    var title = escHtml(row[row.length - 2] || '');
+    var aria = escHtml('Show reference for ' + (data == null ? '' : data));
+    return label + ' <button type="button" class="metaui-ref-toggle" aria-haspopup="dialog" aria-expanded="false" aria-label="' +
+      aria + '" title="' + title + '"><span class="metaui-ref-label" aria-hidden="true"></span></button>';
+  };
+  function ensurePopover() {
+    if (popover && document.body.contains(popover)) return popover;
+    popover = document.createElement('div');
+    popover.id = 'metaui-ref-popover';
+    popover.className = 'metaui-popover';
+    popover.setAttribute('role', 'dialog');
+    popover.setAttribute('aria-label', 'Reference details');
+    popover.setAttribute('tabindex', '-1');
+    popover.hidden = true;
+    popover.innerHTML = '<div class="metaui-popover-header"><span class="metaui-popover-title">Reference</span>' +
+      '<button type="button" class="metaui-popover-close" aria-label="Close reference">&times;</button></div>' +
+      '<div class="metaui-popover-body"></div>';
+    document.body.appendChild(popover);
+    return popover;
+  }
+  function positionPopover(btn, el) {
+    if (!btn || !el || el.hidden) return;
+    var rect = btn.getBoundingClientRect();
+    var vw = window.innerWidth, vh = window.innerHeight, margin = 12;
+    el.style.maxWidth = Math.min(540, vw - margin * 2) + 'px';
+    el.style.left = margin + 'px';
+    el.style.top = '0px';
+    var w = el.offsetWidth, h = el.offsetHeight;
+    var left = Math.min(Math.max(margin, rect.left), Math.max(margin, vw - w - margin));
+    var spaceBelow = vh - rect.bottom - margin;
+    var spaceAbove = rect.top - margin;
+    var top = (spaceBelow >= h || spaceBelow >= spaceAbove)
+      ? Math.min(vh - h - margin, rect.bottom + 6)
+      : Math.max(margin, rect.top - h - 6);
+    el.style.left = Math.round(left + window.scrollX) + 'px';
+    el.style.top = Math.round(Math.max(margin, top) + window.scrollY) + 'px';
+  }
+  function closePopover(restoreFocus) {
+    if (!popover || popover.hidden) return;
+    popover.hidden = true;
+    var btn = activeButton;
+    activeButton = null;
+    if (btn) {
+      btn.setAttribute('aria-expanded', 'false');
+      btn.removeAttribute('aria-controls');
+      if (restoreFocus && document.body.contains(btn)) btn.focus();
+    }
+  }
+  // DataTables selects rows on mousedown; reference triggers must not.
   document.addEventListener('mousedown', function (event) {
-    if (event.target.closest && event.target.closest('.metaui-study-toggle, .metaui-study-child')) event.stopPropagation();
+    if (event.target.closest && event.target.closest('.metaui-ref-toggle')) event.stopPropagation();
   }, true);
-  $(document).on('click', '.metaui-study-toggle', function () {
+  $(document).on('click', '.metaui-ref-toggle', function (event) {
+    event.preventDefault();
+    event.stopPropagation();
     var button = this;
-    var tr = $(button).closest('tr');
-    var row = tr.closest('table').DataTable().row(tr);
-    if (row.child.isShown()) {
-      row.child.hide();
-      button.setAttribute('aria-expanded', 'false');
+    if (activeButton === button && popover && !popover.hidden) {
+      closePopover(true);
       return;
     }
-    var data = row.data();
-    var id = button.getAttribute('aria-controls') || 'metaui-study-' + (++counter);
-    row.child('<div id="' + id + '" role="region" aria-label="Study details">' + data[data.length - 1] + '</div>',
-      'metaui-study-child').show();
-    button.setAttribute('aria-controls', id);
+    var tr = $(button).closest('tr');
+    var dt = tr.closest('table').DataTable();
+    var data = dt.row(tr).data();
+    if (!data || !data[data.length - 1]) return;
+    closePopover(false);
+    var el = ensurePopover();
+    var titleEl = el.querySelector('.metaui-popover-title');
+    var label = (button.getAttribute('aria-label') || '').replace(/^Show reference for /, '');
+    titleEl.textContent = label || 'Reference';
+    el.querySelector('.metaui-popover-body').innerHTML = data[data.length - 1];
+    el.hidden = false;
+    activeButton = button;
     button.setAttribute('aria-expanded', 'true');
+    button.setAttribute('aria-controls', el.id);
+    positionPopover(button, el);
+    el.querySelector('.metaui-popover-close').focus();
+  });
+  $(document).on('click', '#metaui-ref-popover .metaui-popover-close', function () {
+    closePopover(true);
+  });
+  document.addEventListener('click', function (event) {
+    if (!popover || popover.hidden) return;
+    if (popover.contains(event.target) || (activeButton && activeButton.contains(event.target))) return;
+    closePopover(false);
+  });
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape' && popover && !popover.hidden) {
+      event.preventDefault();
+      closePopover(true);
+    }
+  });
+  $(document).on('draw.dt', '#sample_table table', function () {
+    if (activeButton && !document.body.contains(activeButton)) closePopover(false);
+  });
+  $(document).on('shiny:value', function (event) {
+    if (event.name === 'sample_table') closePopover(false);
+  });
+  window.addEventListener('resize', function () {
+    if (activeButton && popover && !popover.hidden) positionPopover(activeButton, popover);
   });
 
   // Copies the reference as rich text (italics, link) with a plain-text alternative. The copy
@@ -664,15 +754,37 @@
     job.cancel = whenSettled(function () { finishBackground(job, true); }, pane);
     job.watchdog = setTimeout(function () { finishBackground(job, false); }, TOO_SLOW);
   }
+  var filtersDirty = false;
+  $(document).on('input change changed.bs.select', '#filters, #z_score_filter, #computation', function () {
+    filtersDirty = true;
+  });
+  function stopBackground() {
+    if (running) finishBackground(running, false);
+    else { queue = []; document.documentElement.classList.remove('metaui-background'); }
+  }
+  // Visitor-initiated actions inside the results area (e.g., leave-one-out refits or moderator switches)
+  // cancel pending background preloading so their progress feedback is never suppressed.
+  $(document).on('click', '#loo_refit, #loo_all', stopBackground);
+  $(document).on('change', '#moderator', stopBackground);
   function newAnalysis() {
     analysis += 1;
+    filtersDirty = false;
     ready = new WeakSet();
     queue = [];
     // The visitor's own analysis shows as busy, even while a background tab finishes.
     document.documentElement.classList.remove('metaui-background');
   }
-  // Clicking Update puts every tab out of date at once; the answer restarts the sequence.
-  $(document).on('click', '#go', newAnalysis);
+  // Clicking Update with changed filters puts every tab out of date at once; a no-op click
+  // when filters have not changed must not discard already-preloaded tabs (since Shiny skips
+  // re-sending an unchanged selection_overview value).
+  $(document).on('click', '#go', function () {
+    var banner = document.getElementById('metaui_stale_banner');
+    var overview = document.getElementById('selection_overview');
+    var hasOverview = !!(overview && overview.textContent.trim());
+    var hasChange = filtersDirty || this.classList.contains('metaui-needs-run') ||
+      !!(banner && banner.classList.contains('metaui-visible'));
+    if (!hasOverview || hasChange) newAnalysis();
+  });
   // Saved opening results stay until the server has real values: before the first analysis
   // starts, each output reports a silent error that would blank the page for a moment.
   $(document).on('shiny:error', function (event) {
@@ -685,7 +797,12 @@
     var forAnalysis = analysis;
     var active = document.querySelector('#metaui_results .tab-pane.active');
     if (active) ready.add(active);
-    whenSettled(function () { if (forAnalysis === analysis) { queue = backgroundOrder(); next(); } });
+    // Only preload hidden tabs after Summary has already fitted; when the visitor updates from
+    // another tab (e.g. Moderation or Sample), leave full Summary model fits on demand so they
+    // never block further exploration on the current tab.
+    if (active && active.querySelector('#primary_estimate')) {
+      whenSettled(function () { if (forAnalysis === analysis) { queue = backgroundOrder(); next(); } });
+    }
   });
   // The message goes up before the tab appears, and the wait starts once Shiny has seen it shown.
   $(document).on('show.bs.tab', '#metaui_results .nav-tabs a', function () {
@@ -930,8 +1047,12 @@
     dirty = false;
   }
   function syncProgress() {
+    if (!active && document.documentElement.classList.contains('metaui-background')) return;
     var note = findFitNotification();
-    if (!note) return;
+    if (!note) {
+      if (active && !currentDone && !document.documentElement.classList.contains('shiny-busy')) restore();
+      return;
+    }
     var detailEl = note.querySelector('.progress-detail');
     var txt = detailEl ? detailEl.textContent.trim() : '';
     // Uncached opening fits (such as opening_results = FALSE or static exports) emit a server
@@ -959,6 +1080,7 @@
     dirty = true;
   });
   $(document).on('shiny:idle', function () {
+    if (active && !currentDone && !findFitNotification()) { restore(); return; }
     if (active || !dirty) return;
     var p = parts();
     var needsRun = !!(p.go && p.go.classList.contains('metaui-needs-run'));
@@ -1321,5 +1443,237 @@ document.addEventListener('DOMContentLoaded', function () {
     event.preventDefault();
     var tab = document.querySelector('.nav-tabs a[data-value="' + this.dataset.tab + '"]');
     if (tab) { $(tab).tab('show'); tab.focus(); window.scrollTo(0, 0); }
+  });
+})(jQuery);
+
+/* Outlier diagnostics: rich hover, tap, and keyboard-accessible popover for outlier points. */
+(function ($) {
+  'use strict';
+  var pop = null, pinned = false, activeTrigger = null, activeIdx = null, hideTimer = null, overPopover = false, justClickedPoint = false, wireTimer = null, violinObserver = null;
+
+  function ensurePopover() {
+    if (pop && document.body.contains(pop)) return pop;
+    pop = document.createElement('div');
+    pop.id = 'metaui-outlier-popover';
+    pop.className = 'metaui-outlier-popover';
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', 'Outlier effect details');
+    pop.setAttribute('tabindex', '-1');
+    pop.hidden = true;
+    pop.innerHTML = '<div class="metaui-outlier-pop-header"><span class="metaui-outlier-pop-title"></span>' +
+      '<button type="button" class="metaui-outlier-pop-close" aria-label="Close outlier details">&times;</button></div>' +
+      '<div class="metaui-outlier-pop-body"></div>';
+    pop.addEventListener('mouseenter', function () { overPopover = true; clearTimeout(hideTimer); });
+    pop.addEventListener('mouseleave', function () {
+      overPopover = false;
+      if (!pinned) scheduleHide();
+    });
+    document.body.appendChild(pop);
+    return pop;
+  }
+
+  function closePopover(restoreFocus) {
+    clearTimeout(hideTimer);
+    if (pop) pop.hidden = true;
+    overPopover = false;
+    pinned = false;
+    activeIdx = null;
+    var trig = activeTrigger;
+    activeTrigger = null;
+    if (trig) {
+      trig.setAttribute('aria-expanded', 'false');
+      trig.removeAttribute('aria-controls');
+      if (restoreFocus && document.body.contains(trig)) trig.focus();
+    }
+  }
+
+  function scheduleHide() {
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(function () {
+      if (!pinned && !overPopover) closePopover(false);
+    }, 180);
+  }
+
+  function pointCoords(gd, idx) {
+    try {
+      var trace = gd && gd.data && gd.data[1];
+      var fl = gd && gd._fullLayout;
+      if (!trace || !fl || !fl.xaxis || !fl.yaxis || !trace.x || idx >= trace.x.length) return null;
+      var rect = gd.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      var x = rect.left + fl.margin.l + fl.xaxis.l2p(trace.x[idx]);
+      var y = rect.top + fl.margin.t + fl.yaxis.l2p(trace.y[idx]);
+      return { x: x, y: y };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function positionAt(el, x, y) {
+    var vw = window.innerWidth, vh = window.innerHeight, margin = 12;
+    el.style.maxWidth = Math.min(460, vw - margin * 2) + 'px';
+    el.style.left = margin + 'px';
+    el.style.top = '0px';
+    var w = el.offsetWidth, h = el.offsetHeight;
+    var left = Math.min(Math.max(margin, x - w / 2), Math.max(margin, vw - w - margin));
+    var spaceBelow = vh - y - margin;
+    var spaceAbove = y - margin;
+    var top = (spaceBelow >= h + 12 || spaceBelow >= spaceAbove)
+      ? Math.min(vh - h - margin, y + 12)
+      : Math.max(margin, y - h - 12);
+    el.style.left = Math.round(left + window.scrollX) + 'px';
+    el.style.top = Math.round(Math.max(margin, top) + window.scrollY) + 'px';
+  }
+
+  function showPoint(gd, idx, opts) {
+    opts = opts || {};
+    var trace = gd && gd.data && gd.data[1];
+    var payload = trace && trace.customdata && trace.customdata[idx];
+    if (!payload || !payload.html) return;
+    clearTimeout(hideTimer);
+    if (activeTrigger && activeTrigger !== opts.trigger) {
+      activeTrigger.setAttribute('aria-expanded', 'false');
+      activeTrigger.removeAttribute('aria-controls');
+    }
+    var el = ensurePopover();
+    el.querySelector('.metaui-outlier-pop-title').textContent = payload.title || 'Outlier effect';
+    el.querySelector('.metaui-outlier-pop-body').innerHTML = payload.html;
+    el.hidden = false;
+    el.classList.toggle('metaui-outlier-pinned', !!opts.pin);
+    pinned = !!opts.pin;
+    activeIdx = idx;
+    activeTrigger = opts.trigger || null;
+    if (activeTrigger) {
+      activeTrigger.setAttribute('aria-expanded', 'true');
+      activeTrigger.setAttribute('aria-controls', el.id);
+    }
+    var coords = opts.coords;
+    if (!coords && (!opts.trigger || !opts.trigger.classList.contains('metaui-outlier-detail-btn'))) coords = pointCoords(gd, idx);
+    if (!coords && opts.trigger) {
+      var r = opts.trigger.getBoundingClientRect();
+      coords = { x: r.left + r.width / 2, y: r.bottom };
+    }
+    if (coords) positionAt(el, coords.x, coords.y);
+    if (opts.focusClose) el.querySelector('.metaui-outlier-pop-close').focus();
+  }
+
+  function onPlotHover(ev) {
+    if (pinned || !ev || !ev.points || !ev.points.length) return;
+    var gd = document.getElementById('violin');
+    var pt = ev.points.find(function (p) { return p.curveNumber === 1 && p.customdata && p.customdata.html; });
+    if (!pt) return;
+    showPoint(gd, pt.pointNumber, { pin: false });
+  }
+  function onPlotUnhover() {
+    if (!pinned) scheduleHide();
+  }
+  function onPlotClick(ev) {
+    if (!ev || !ev.points || !ev.points.length) return;
+    var gd = document.getElementById('violin');
+    var pt = ev.points.find(function (p) { return p.curveNumber === 1 && p.customdata && p.customdata.html; });
+    if (!pt) return;
+    justClickedPoint = true;
+    setTimeout(function () { justClickedPoint = false; }, 0);
+    if (pinned && activeIdx === pt.pointNumber && !activeTrigger) { closePopover(false); return; }
+    showPoint(gd, pt.pointNumber, { pin: true, focusClose: false });
+  }
+  // Plotly's Shiny binding calls Plotly.purge() inside renderValue() *after* shiny:value fires,
+  // clearing listeners on the same #violin element. Observe #violin DOM mutations (new .plot-container)
+  // and wait for a fresh gd.data reference so listeners always attach to the new plot instance.
+  function attachViolinHandlers(gd) {
+    if (!gd || typeof gd.on !== 'function' || !gd.data) return false;
+    if (typeof gd.removeListener === 'function') {
+      gd.removeListener('plotly_hover', onPlotHover);
+      gd.removeListener('plotly_unhover', onPlotUnhover);
+      gd.removeListener('plotly_click', onPlotClick);
+    }
+    gd.on('plotly_hover', onPlotHover);
+    gd.on('plotly_unhover', onPlotUnhover);
+    gd.on('plotly_click', onPlotClick);
+    return true;
+  }
+  function observeViolin(gd) {
+    if (!gd || violinObserver) return;
+    violinObserver = new MutationObserver(function () {
+      if (gd.data) attachViolinHandlers(gd);
+    });
+    violinObserver.observe(gd, { childList: true });
+  }
+  function wireViolin(attempts, prevData) {
+    clearTimeout(wireTimer);
+    var gd = document.getElementById('violin');
+    if (gd) observeViolin(gd);
+    var ready = gd && typeof gd.on === 'function' && gd.data && (!prevData || gd.data !== prevData);
+    if (!ready) {
+      if ((attempts || 0) < 25) wireTimer = setTimeout(function () { wireViolin((attempts || 0) + 1, prevData); }, 80);
+      return;
+    }
+    attachViolinHandlers(gd);
+  }
+
+  $(document).on('click', '.metaui-outlier-kbd-btn, .metaui-outlier-detail-btn', function (event) {
+    event.preventDefault();
+    event.stopPropagation();
+    var idx = Number(this.getAttribute('data-outlier-idx'));
+    var gd = document.getElementById('violin');
+    if (pinned && activeTrigger === this && activeIdx === idx) {
+      closePopover(true);
+      return;
+    }
+    var fromTable = this.classList.contains('metaui-outlier-detail-btn');
+    var coords = fromTable ? null : pointCoords(gd, idx);
+    showPoint(gd, idx, { pin: true, trigger: this, coords: coords, focusClose: true });
+  });
+
+  $(document).on('keydown', '.metaui-outlier-kbd-btn', function (event) {
+    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+    var btns = Array.prototype.slice.call(document.querySelectorAll('.metaui-outlier-kbd-btn'));
+    var pos = btns.indexOf(this);
+    if (pos < 0) return;
+    event.preventDefault();
+    var next = btns[(pos + (event.key === 'ArrowRight' ? 1 : -1) + btns.length) % btns.length];
+    if (next) next.focus();
+  });
+
+  $(document).on('click', '#metaui-outlier-popover .metaui-outlier-pop-close', function () {
+    closePopover(true);
+  });
+
+  document.addEventListener('click', function (event) {
+    if (!pop || pop.hidden || !pinned || justClickedPoint) return;
+    if (pop.contains(event.target)) return;
+    if (event.target.closest && event.target.closest('.metaui-outlier-kbd-btn, .metaui-outlier-detail-btn')) return;
+    closePopover(false);
+  });
+
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape' && pop && !pop.hidden) {
+      event.preventDefault();
+      closePopover(true);
+    }
+  });
+
+  $(document).on('shiny:value', function (event) {
+    if (event.name === 'violin') {
+      closePopover(false);
+      var gd = document.getElementById('violin');
+      var prevData = gd && gd.data ? gd.data : null;
+      wireViolin(0, prevData);
+    }
+  });
+  $(document).on('shown.bs.tab', function () {
+    closePopover(false);
+    wireViolin(0, null);
+  });
+  window.addEventListener('resize', function () {
+    if (pop && !pop.hidden && activeIdx !== null) {
+      var gd = document.getElementById('violin');
+      var coords = (activeTrigger && activeTrigger.classList.contains('metaui-outlier-detail-btn')) ? null : pointCoords(gd, activeIdx);
+      if (!coords && activeTrigger) {
+        var r = activeTrigger.getBoundingClientRect();
+        coords = { x: r.left + r.width / 2, y: r.bottom };
+      }
+      if (coords) positionAt(pop, coords.x, coords.y);
+    }
   });
 })(jQuery);

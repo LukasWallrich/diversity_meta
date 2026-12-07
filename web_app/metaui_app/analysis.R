@@ -1020,7 +1020,8 @@ metaUI_forest_html <- function(rows, axis_title, studies = NULL, details = NULL,
 metaUI_bars_html <- function(counts, name) {
   other <- attr(counts, "other_levels")
   # Levels without selected effects are counted in one line instead of listed.
-  empty <- sum(counts$Count == 0)
+  # "(Missing)" marks missing values, not a substantive category.
+  empty <- sum(counts$Count == 0 & as.character(counts[[name]]) != "(Missing)")
   counts <- counts[counts$Count > 0, , drop = FALSE]
   counts <- counts[order(as.character(counts[[name]]) == "(Missing)"), , drop = FALSE]
   levels <- as.character(counts[[name]])
@@ -1289,11 +1290,13 @@ metaUI_moderator_html <- function(levels, estimate, lcl, ucl, k, effects, values
     metaUI_switch("Individual effects", "metaui-moderator-effects", c(hide = "hidden", show = "shown"), if (show_effects) "show" else "hide"), "</p>",
     '<table class="table metaui-estimates metaui-moderators', if (!show_effects) " metaui-moderators-plain", ' metaui-custom"><thead><tr data-head="Level, estimate [95% CI]"><th>Level</th><th class="num">Estimate</th><th class="num">95% CI</th><th class="num metaui-k"><i>k</i></th><th class="metaui-track-cell">',
     metaUI_track_axis(scale, axis_title), "</th></tr></thead><tbody>", paste(rows, collapse = ""), "</tbody></table>",
-    '<p class="metaui-note metaui-key">Diamonds: level estimates from the moderator model named above; each spans its 95% CI, and is filled where the CI excludes ', if (ratio) "1" else "zero", ', outlined where it includes it.',
-    if (any(no_ci)) " Small grey outlined diamonds: estimates of levels without an interval.",
-    if (show_effects) '<span class="metaui-dots-note"> Grey dots beneath: selected effects, larger when more precise, stacked only so that none hides another.</span>',
-    if (!is.null(ref)) paste0(" Dashed line: overall estimate of the ", htmltools::htmlEscape(ref_label), ", as on the Summary (", fmt(ref), ")."),
-    if (show_effects) '<span class="metaui-hist-note" hidden> Levels with many effects show bars instead of dots: the number of effects in each range (tallest bar: <span class="metaui-hist-max"></span> effects).</span>',
+    '<p class="metaui-note metaui-key metaui-forest-key">',
+    '<span><i class="metaui-glyph metaui-glyph-diamond"></i>Level estimate (95% CI excludes ', if (ratio) "1" else "zero", ')</span>',
+    '<span><i class="metaui-glyph metaui-glyph-diamond-hollow"></i>Level estimate (95% CI includes ', if (ratio) "1" else "zero", ')</span>',
+    if (any(no_ci)) '<span><i class="metaui-glyph metaui-glyph-tick"></i>Point estimate only (too few studies for a reliable 95% CI)</span>',
+    if (!is.null(ref)) paste0('<span><i class="metaui-glyph metaui-glyph-dash"></i>', htmltools::htmlEscape(ref_label), " (", fmt(ref), ")</span>"),
+    if (show_effects) '<span class="metaui-dots-note"><i class="metaui-glyph metaui-glyph-slate-dot"></i>Selected effects beneath, larger when more precise, stacked so none hides another</span>',
+    if (show_effects) '<span class="metaui-hist-note" hidden><i class="metaui-glyph metaui-glyph-bar"></i>Distribution bars for levels with many effects (tallest bar: <span class="metaui-hist-max"></span> effects)</span>',
     "</p>")
 }
 
@@ -1410,6 +1413,11 @@ metaUI_fit_cache <- function(max_entries = 3L, limit = 3L, seed = NULL) {
     result
   }
   attr(cached, "clear") <- function() entries <<- list()
+  attr(cached, "peek") <- function(df, models, correlation = .6, aggregation = "unweighted") {
+    key <- list(data = df, models = models, correlation = correlation, aggregation = aggregation)
+    match <- which(vapply(entries, function(x) identical(x$key, key), logical(1)))
+    if (length(match) > 0L) entries[[match[1]]]$value else NULL
+  }
   cached
 }
 

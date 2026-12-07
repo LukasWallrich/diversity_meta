@@ -57,7 +57,9 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
 
   # Apply reactive filtering of dataset when clicking on the button
   df_filtered <- eventReactive(input$go, {
-    df_reactive()
+    df <- df_reactive()
+    if (nrow(df)) state_values$ever_analyzed <- TRUE
+    df
   })
 
   # Reset filters
@@ -260,6 +262,7 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
   # Data for forest plot and table ------------------------------------------
   # Starts with the default analysis precomputed at build (metaUI_opening), if still valid.
   fit_cached <- metaUI_fit_cache(3, seed = metaUI_opening$fit)
+  fit_status_state <- reactiveVal(NULL)
 
   estimatesreactive <- reactive({
     df <- df_filtered()
@@ -271,7 +274,7 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
 
     prog_state <- new.env(parent = emptyenv())
     on.exit(if (!is.null(prog_state$prog)) prog_state$prog$close(), add = TRUE)
-    fit_cached(df, models_to_run, correlation_dependent, aggregation_method[1], prediction_level,
+    res <- fit_cached(df, models_to_run, correlation_dependent, aggregation_method[1], prediction_level,
       progress = function(i, total, name) {
         if (is.null(prog_state$prog)) {
           prog_state$prog <- shiny::Progress$new(session, min = 0, max = total)
@@ -279,27 +282,49 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
         }
         prog_state$prog$set(value = i - 1, detail = sprintf("Fitting %s (%d of %d)", name, i, total))
       })
+    fit_status_state(list(df = df, precomputed = isTRUE(res$precomputed), cache_hit = isTRUE(res$cache_hit), seconds = res$calculation_seconds))
+    go_now <- as.integer(if (is.null(isolate(input$go))) 0L else isolate(input$go))
+    session$onFlushed(function() session$sendCustomMessage("metaui_fit_done", list(go = go_now)), once = TRUE)
+    res
   })
 
-  # Tell the browser when a requested update has finished (even for cached or empty selections)
-  # so the inline progress banner clears at the right idle boundary, not on an earlier filter flush.
+  # Tell the browser when the visible tab finishes flushing for this update without forcing
+  # full Summary model refits when the visitor is on another tab (such as Moderation or Sample).
   observeEvent(input$go, {
-    try(estimatesreactive(), silent = TRUE)
-    session$sendCustomMessage("metaui_fit_done", list(go = as.integer(input$go)))
+    go_val <- as.integer(input$go)
+    session$onFlushed(function() session$sendCustomMessage("metaui_fit_done", list(go = go_val)), once = TRUE)
   }, priority = -10)
 
   # Results replace the opening view only when they exist, so visitors never see empty sections.
   output$metaui_ready <- reactive({
     req(isTruthy(input$go))
-    if (nrow(df_filtered())) try(estimatesreactive(), silent = TRUE)
+    if (!isTRUE(state_values$ever_analyzed) && nrow(df_filtered()) &&
+        (is.null(input$metaui_tabs) || identical(input$metaui_tabs, "Summary"))) {
+      try(estimatesreactive(), silent = TRUE)
+    }
     TRUE
   })
   outputOptions(output, "metaui_ready", suspendWhenHidden = FALSE)
 
   output$calculation_status <- renderText({
-    result <- estimatesreactive()
-    req(result)
-    if (isTRUE(result$precomputed)) "Precomputed when this app was built." else if (result$cache_hit) "Reused identical earlier fits." else sprintf("Fitted in %.2f s.", result$calculation_seconds)
+    df <- df_filtered()
+    if (!nrow(df)) return("")
+    st <- fit_status_state()
+    if (!is.null(st) && identical(st$df, df)) {
+      if (isTRUE(st$precomputed)) return("Precomputed when this app was built.")
+      if (isTRUE(st$cache_hit)) return("Reused identical earlier fits.")
+      return(sprintf("Fitted in %.2f s.", st$seconds))
+    }
+    peeked <- attr(fit_cached, "peek")(df, models_to_run, correlation_dependent, aggregation_method[1])
+    if (!is.null(peeked)) {
+      return(if (isTRUE(peeked$precomputed)) "Precomputed when this app was built." else "Reused identical earlier fits.")
+    }
+    if (is.null(input$metaui_tabs) || identical(input$metaui_tabs, "Summary")) {
+      result <- estimatesreactive()
+      req(result)
+      return(if (isTRUE(result$precomputed)) "Precomputed when this app was built." else if (result$cache_hit) "Reused identical earlier fits." else sprintf("Fitted in %.2f s.", result$calculation_seconds))
+    }
+    "Summary models fit when you open Summary."
   })
   outputOptions(output, "calculation_status", suspendWhenHidden = FALSE)
 
@@ -378,11 +403,12 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
 
   bayesian_options <- NULL
   bayesian_sensitivity <- eventReactive(input$go, {
-    result <- estimatesreactive()
-    if (is.null(result)) return(data.frame(status = "unsupported", reason = "No eligible rows selected"))
+    df <- df_filtered()
+    if (!nrow(df)) return(data.frame(status = "unsupported", reason = "No eligible rows selected"))
+    cached <- attr(fit_cached, "peek")(df, models_to_run, correlation_dependent, aggregation_method[1])
     idx <- if (is.null(bayesian_options)) integer() else which(models_to_run$code == metaUI_bayesian_spec(bayesian_options)$code)
-    primary <- if (length(idx)) result$fits[[idx[1]]] else NULL
-    metaUI_bayesian_sensitivity(result$df_agg, bayesian_options, primary)
+    primary <- if (!is.null(cached) && length(idx)) cached$fits[[idx[1]]] else NULL
+    metaUI_bayesian_sensitivity(if (!is.null(cached)) cached$df_agg else df_agg(), bayesian_options, primary)
   })
   # Shown like the Summary; the downloads keep the raw columns.
   output$bayesian_sensitivity <- renderText({
@@ -415,7 +441,11 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
   })
 
   df_agg <- reactive({
-    estimatesreactive()$df_agg
+    df <- df_filtered()
+    if (!nrow(df)) return(df)
+    cached <- attr(fit_cached, "peek")(df, models_to_run, correlation_dependent, aggregation_method[1])
+    if (!is.null(cached)) return(cached$df_agg)
+    metaUI_aggregate(df, correlation_dependent, aggregation_method[1])
   })
 
   sample_overview <- reactive({
@@ -454,6 +484,7 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
   })
   # Downloads keep every column; the visitor sees what the chosen bound decides.
   output$equivalence <- renderTable({
+    req(is.null(input$metaui_tabs) || identical(input$metaui_tabs, "Summary"))
     table <- interval_assessment()
     # Without a valid bound there is nothing to tabulate; the reason is given below.
     if (!"threshold" %in% names(table)) return(NULL)
@@ -475,6 +506,7 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
   }, align = "?")
   # The answer leads, directly under the bound it answers.
   output$equivalence_verdict <- renderUI({
+    req(is.null(input$metaui_tabs) || identical(input$metaui_tabs, "Summary"))
     table <- interval_assessment()
     bound <- tryCatch(chosen_bound(), error = function(e) NULL)
     req(!is.null(bound), "assessment" %in% names(table))
@@ -489,6 +521,7 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
     if (any(models_to_run$code == metaUI_code_rve)) "RVE uses Tipton\u2019s small-sample correction.",
     if (any(models_to_run$code == metaUI_code_random)) "The random-effects model uses the Hartung-Knapp adjustment."), collapse = " ")
   output$equivalence_note <- renderUI({
+    req(is.null(input$metaui_tabs) || identical(input$metaui_tabs, "Summary"))
     table <- interval_assessment()
     tagList(
       if ("reason" %in% names(table)) p(class = "metaui-reason", table$reason),
@@ -510,6 +543,7 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
   outputOptions(output, "no_effects", suspendWhenHidden = FALSE)
 
   output$primary_estimate <- renderUI({
+    req(is.null(input$metaui_tabs) || identical(input$metaui_tabs, "Summary"))
     if (!nrow(df_filtered())) {
       counts <- attr(df_filtered(), "metaUI_filter_report")$successive_filter_exclusions
       filter_cols <- grep("^metaUI__filter_", names(metaUI__df), value = TRUE)
@@ -576,8 +610,11 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
   })
 
   observe({
-    table <- estimatesfiltered()
-    shinyjs::toggleClass("effectestimate_box", "metaui-has-primary", condition = !is.null(table) && length(primary_index(table)) > 0)
+    fit_status_state()
+    df <- df_filtered()
+    peeked <- if (nrow(df)) attr(fit_cached, "peek")(df, models_to_run, correlation_dependent, aggregation_method[1]) else NULL
+    has_primary <- if (!is.null(peeked)) length(primary_index(peeked$table)) > 0 else !is.null(primary_model) && primary_model %in% models_to_run$name && nrow(df) > 0
+    shinyjs::toggleClass("effectestimate_box", "metaui-has-primary", condition = isTRUE(has_primary))
   })
 
   output$scale_note <- renderUI({
@@ -620,6 +657,7 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
   # Display formatting only: downloads keep the full estimatesfiltered() table.
   # Summary rows are back-transformed to r for correlations; say so on the axis.
   output$effectestimate <- renderText({
+    req(is.null(input$metaui_tabs) || identical(input$metaui_tabs, "Summary"))
     table <- metaUI_truncate(estimatesfiltered(), value_bounds, c("LCL", "UCL"))
     req(table)
     paste0(metaUI_estimates_html(table, primary_index(table),
@@ -780,18 +818,17 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     if (!is.null(source) && all(is.na(source) | startsWith(as.character(out$Study), source))) out$Source <- NULL
     view <- if (identical(input$sample_view, "sources") && !is.null(source)) "sources" else if (identical(input$sample_view, "studies")) "studies" else "effects"
     if (view == "studies") out <- metaUI_study_rows(out)
+    source_studies <- NULL
     if (view == "sources") {
       # One row per source: its studies are counted, and the source label stands in the first column.
       source[is.na(source)] <- "(Missing)"
       study_count <- tapply(out$Study, source, function(x) length(unique(x)))
+      source_studies <- split(as.character(out$metaUI__key), source)
       out$Source <- NULL
       out$Study <- source; out$metaUI__key <- source
       out <- metaUI_study_rows(out)
       out <- cbind(out[1], Studies = as.vector(study_count[out$Study]), out[-1])
     }
-    # Source labels are data: they are shown as text (the table does not escape this column, as
-    # in the sources view it holds the escaped study cells built below).
-    if ("Source" %in% names(out)) out$Source <- ifelse(is.na(out$Source), NA_character_, htmltools::htmlEscape(as.character(out$Source)))
     unit <- view
 
     if ("URL" %in% names(out)) {
@@ -803,14 +840,17 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     # Columns with no values for this dataset only take room from the others.
     out <- out[, c(TRUE, vapply(out[-1], function(x) !length(x) || !all(is.na(x) | x == ""), logical(1))), drop = FALSE]
 
-    # Studies with author-supplied information get a disclosure button; metaui.js shows
-    # the hidden details column as a child row. Nothing is fetched while the app runs.
+    # Studies and sources keep plain text for server-side DataTables search and sort; the display
+    # renderer appends an explicit "ref" popover trigger when hidden details exist.
     # The year stays with the last word of the title.
     out$Study <- sub(" [(]([0-9]{4}[a-z]?)[)]$", "\u00a0(\\1)", out$Study)
-    cells <- metaUI_study_cells(out$Study, if (view == "sources") rep(NA_character_, nrow(out)) else out$metaUI__key, metaUI_study_info, metaUI_study_details_html, metaUI_study_reference_text)
+    ref_ids <- if (view == "sources") lapply(as.character(out$metaUI__key), function(src) unique(source_studies[[src]])) else out$metaUI__key
+    cells <- metaUI_study_cells(out$Study, ref_ids, metaUI_study_info, metaUI_study_details_html, metaUI_study_reference_text)
     out$Study <- cells$label
+    out$metaUI__ref_title <- cells$ref_title
     out$metaUI__details <- cells$details
     out$metaUI__key <- NULL
+    ref_col <- if (view == "sources") "Source" else "Study"
     if (view == "sources") names(out)[names(out) == "Study"] <- "Source"
 
     # Non-integer numeric columns show 2 decimals where a value needs them (whole numbers such as
@@ -819,6 +859,7 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     # Study rows give their range of effect sizes as text, already formatted.
     three_decimals <- DT::JS("function(data, type) { return type === 'display' && typeof data === 'number' ? data.toFixed(3).replace('-', '\u2212') : data; }")
     two_decimals <- DT::JS("function(data, type) { if (type !== 'display' || data === null || data === '') return data; var x = Number(data); return String(Number(x.toFixed(2))).replace('-', '\u2212'); }")
+    ref_render <- DT::JS("function(data, type, row) { if (window.metaUI_render_ref) return window.metaUI_render_ref(data, type, row); return type === 'display' ? $('<div>').text(data == null ? '' : data).html() : data; }")
     targets <- function(columns) match(intersect(columns, names(out)), names(out)) - 1
 
     # Named only now, so that a filter labelled "p" keeps its own column.
@@ -826,14 +867,16 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
 
     table <- out %>% DT::datatable(
       rownames = FALSE, style = "default", class = "compact",
-      options = list(autoWidth = FALSE, dom = '<"metaui-dt-top"lfp>r<"metaui-dt-scroll"t><"metaui-dt-bottom"ip>', columnDefs = list(list(targets = ncol(out) - 1, visible = FALSE, searchable = FALSE),
+      options = list(autoWidth = FALSE, dom = '<"metaui-dt-top"lfp>r<"metaui-dt-scroll"t><"metaui-dt-bottom"ip>', columnDefs = list(
+          list(targets = c(ncol(out) - 2, ncol(out) - 1), visible = FALSE, searchable = FALSE),
+          list(targets = targets(ref_col), render = ref_render),
           list(targets = targets(decimals), render = two_decimals, className = "dt-right"),
           list(targets = targets("Effect size"), render = three_decimals, className = "dt-right"),
           list(targets = union(unname(which(vapply(out, is.numeric, logical(1)))) - 1, targets(c("N", "Effects", "Studies"))), className = "dt-right"),
           list(targets = "_all", defaultContent = "(Missing)")),
         language = list(search = paste("Search", unit), lengthMenu = "Show _MENU_ per page", info = paste("_START_ to _END_ of _TOTAL_", unit), infoFiltered = "(from _MAX_)",
           infoEmpty = paste("0", unit), zeroRecords = paste("No", unit, "match this search."), emptyTable = paste("No", unit, "selected."))),
-      escape = setdiff(names(out), c("URL", "Study", "Source", "metaUI__details")), # built (and escaped) above
+      escape = setdiff(names(out), c("URL", ref_col, "metaUI__ref_title", "metaUI__details")), # URL and ref_col escaped in render/HTML above
       caption = tags$caption(
         style = "caption-side: bottom; text-align: left; margin: 8px 0;",
         HTML(paste0(if (view != "effects") paste0("One row per ", if (view == "sources") "source" else "study", ". Values that differ between its effects show their range, or \u201cseveral\u201d. "), "Effect size: ", metaUI_label_html(metaUI_eff_size_type_label), "."))
@@ -927,10 +970,11 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
   # can be saved at build for the default selection and reused within a session.
   moderator_primary <- if (!is.null(primary_model) && sum(models_to_run$name == primary_model) == 1L &&
     !models_to_run$aggregated[models_to_run$name == primary_model]) list(name = primary_model, code = models_to_run$code[models_to_run$name == primary_model]) else NULL
-  # Variance components of the model that the moderator extends, fitted to the same selection, as starting values.
+  # Variance components of the model that the moderator extends, reused only when already cached
+  # so fitting a moderator never triggers a full Summary refit first.
   moderator_start <- function(df) {
-    results <- tryCatch(estimatesreactive(), error = function(e) NULL)
-    if (is.null(results) || !identical(results$fit_data, df)) return(NULL)
+    results <- attr(fit_cached, "peek")(df, models_to_run, correlation_dependent, aggregation_method[1])
+    if (is.null(results)) return(NULL)
     i <- if (!is.null(moderator_primary)) which(models_to_run$name == moderator_primary$name) else which(models_to_run$code == metaUI_code_multilevel & !models_to_run$aggregated)
     if (length(i)) results$components[[i[1]]]$sigma2 else NULL
   }
@@ -1010,9 +1054,39 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     key <- moderator_key(df, input$moderator)
     # The tests saved at build always answer; with the session cache off, other fits are not kept.
     if (exists(key, envir = moderator_store, inherits = FALSE)) return(get(key, envir = moderator_store))
+    prog <- shiny::Progress$new(session, min = 0, max = 1)
+    on.exit(prog$close(), add = TRUE)
+    prog$set(message = "Updating results", value = 0, detail = "Fitting moderation model")
     value <- moderator_summary(df, input$moderator, moderator_start(df))
     if (3 > 0) assign(key, value, envir = moderator_store)
+    go_now <- as.integer(if (is.null(isolate(input$go))) 0L else isolate(input$go))
+    session$onFlushed(function() session$sendCustomMessage("metaui_fit_done", list(go = go_now)), once = TRUE)
     value
+  })
+
+  # Shared cache for single- or subset-model fits used by non-Summary tabs (Moderation,
+  # Forest plot, Outlier diagnostics) so updating filters there never forces every Summary model to refit.
+  subset_fit_cache <- metaUI_fit_cache(3)
+  moderation_reference <- reactive({
+    fit_status_state()
+    df <- df_filtered()
+    if (!nrow(df)) return(NULL)
+    cached_all <- attr(fit_cached, "peek")(df, models_to_run, correlation_dependent, aggregation_method[1])
+    if (!is.null(cached_all)) {
+      summary <- cached_all$table
+      reference <- intersect(c(primary_index(summary), which(models_to_run$code %in% c(metaUI_code_multilevel, metaUI_code_random))), which(summary$status == "ok"))
+      if (length(reference)) return(list(es = summary$es[reference[1]], label = summary$Model[reference[1]]))
+      return(NULL)
+    }
+    candidates <- unique(c(if (!is.null(primary_model)) which(models_to_run$name == primary_model),
+      which(models_to_run$code %in% c(metaUI_code_multilevel, metaUI_code_random))))
+    for (idx in candidates) {
+      one <- tryCatch(subset_fit_cache(df, models_to_run[idx, , drop = FALSE], correlation_dependent, aggregation_method[1], prediction_level)$table, error = function(e) NULL)
+      if (!is.null(one) && nrow(one) == 1L && identical(one$status[1], "ok") && is.finite(one$es[1])) {
+        return(list(es = one$es[1], label = one$Model[1]))
+      }
+    }
+    NULL
   })
 
 
@@ -1051,16 +1125,15 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     }
     levels <- model$levels
     counts <- table(x)
-    summary <- estimatesfiltered()
-    # The line is the primary estimate of the Summary, so that the same number appears on both tabs.
-    reference <- intersect(c(primary_index(summary), which(models_to_run$code %in% c(metaUI_code_multilevel, metaUI_code_random))), which(summary$status == "ok"))
-    overall <- summary$es[reference]
+    # The line is the primary (or multilevel/random-effects) estimate of the Summary,
+    # fetched lazily without fitting every other Summary model first.
+    ref_info <- moderation_reference()
     shown <- metaUI_show(df$metaUI__effect_size, df)
     ci <- metaUI_truncate(data.frame(LCL = metaUI_show(model$ci.lb, df), UCL = metaUI_show(model$ci.ub, df)), value_bounds)
     paste0(metaUI_moderator_html(levels, metaUI_show(as.numeric(model$b), df), ci$LCL, ci$UCL,
       as.integer(counts[levels]), x, shown,
       paste0(df$metaUI__study_id, ": ", round(shown, 2)), metaUI_eff_size_type_label,
-      ref = if (length(overall)) overall[1] else NULL, ref_label = if (length(overall)) summary$Model[reference[1]], se = df$metaUI__se, show_effects = isTRUE(input$moderator_effects), keep_order = metaUI_author_order(x), ratio = ratio_scale),
+      ref = if (!is.null(ref_info)) ref_info$es else NULL, ref_label = if (!is.null(ref_info)) metaUI_primary_label(ref_info$label, primary_model, primary_note) else "Random-Effects Multilevel Model", se = df$metaUI__se, show_effects = isTRUE(input$moderator_effects), keep_order = metaUI_author_order(x), ratio = ratio_scale),
       metaUI_truncation_note(ci))
   })
 
@@ -1077,17 +1150,29 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
   # otherwise from the multilevel model, which is named.
   heterogeneity_source <- reactive({
     df <- df_filtered()
-    results <- estimatesreactive()
+    cached <- attr(fit_cached, "peek")(df, models_to_run, correlation_dependent, aggregation_method[1])
+    if (!is.null(cached)) {
+      results <- cached
+      src_models <- models_to_run
+    } else {
+      idx <- unique(c(
+        if (!is.null(primary_model)) which(models_to_run$name == primary_model),
+        which(models_to_run$code %in% c(metaUI_code_multilevel, metaUI_code_random) & !models_to_run$aggregated)
+      ))
+      src_models <- models_to_run[idx, , drop = FALSE]
+      results <- if (nrow(src_models)) subset_fit_cache(df, src_models, correlation_dependent, aggregation_method[1], prediction_level)
+        else list(table = data.frame(Model = character(), status = character(), stringsAsFactors = FALSE), components = list(), fits = list(), fit_data = df, precomputed = FALSE)
+    }
     req(results)
     primary <- primary_index(results$table)
     # The default summary model: the multilevel model, or the random-effects model that replaces it.
-    summary_row <- which(models_to_run$code %in% c(metaUI_code_multilevel, metaUI_code_random) & !models_to_run$aggregated)[1]
-    code <- if (is.na(summary_row)) metaUI_code_multilevel else models_to_run$code[summary_row]
-    name <- if (is.na(summary_row)) "Random-Effects Multilevel Model" else models_to_run$name[summary_row]
+    summary_row <- which(src_models$code %in% c(metaUI_code_multilevel, metaUI_code_random) & !src_models$aggregated)[1]
+    code <- if (is.na(summary_row)) metaUI_code_multilevel else src_models$code[summary_row]
+    name <- if (is.na(summary_row)) "Random-Effects Multilevel Model" else src_models$name[summary_row]
     if (length(primary) && identical(results$fit_data, df) && results$table$status[primary[1]] == "ok" && !is.null(results$components[[primary[1]]]))
       return(list(model = primary_model, primary = TRUE, fit = results$components[[primary[1]]]))
     list(model = name, primary = !is.na(summary_row) && identical(primary_model, name),
-      fit = tryCatch(metaUI_reuse_fit(results, models_to_run, code, df, function() if (identical(code, metaUI_code_random))
+      fit = tryCatch(metaUI_reuse_fit(results, src_models, code, df, function() if (identical(code, metaUI_code_random))
         metaUI_univariate(df$metaUI__effect_size, df$metaUI__se, method = "REML") else metaUI_multilevel_fit(df, correlation_dependent)), error = function(e) e))
   })
   # A selection too small for the multilevel model (one effect, say) gets a message, not an error.
@@ -1153,7 +1238,14 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
   forest_rows <- reactive({
     df <- df_filtered()
     validate(need(nrow(df) > 0, "No effects selected."))
-    metaUI_forest_rows(df, estimatesfiltered(), models_to_run, primary_model)
+    cached <- attr(fit_cached, "peek")(df, models_to_run, correlation_dependent, aggregation_method[1])
+    if (!is.null(cached)) return(metaUI_forest_rows(df, cached$table, models_to_run, primary_model))
+    idx <- which((models_to_run$code %in% metaUI_summary_codes & !models_to_run$aggregated) |
+      (!is.null(primary_model) & models_to_run$name %in% primary_model))
+    if (!length(idx)) return(metaUI_forest_rows(df, data.frame(Model = character(), status = character(), stringsAsFactors = FALSE), models_to_run[0, , drop = FALSE], primary_model))
+    sub_models <- models_to_run[idx, , drop = FALSE]
+    sub_fit <- subset_fit_cache(df, sub_models, correlation_dependent, aggregation_method[1], prediction_level)
+    metaUI_forest_rows(df, sub_fit$table, sub_models, primary_model)
   })
   # What the forest plot shows; its download keeps the computed limits.
   forest_shown <- reactive(metaUI_truncate(forest_rows(), value_bounds, width = TRUE))
@@ -1175,9 +1267,12 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     forest_view$page <- 1L
   })
   observeEvent(df_filtered(), { forest_view$page <- 1L; forest_view$found <- NULL })
-  # Study names are sent on demand, so long lists cost nothing until searched.
-  observeEvent(forest_rows(), updateSelectizeInput(session, "forest_find", server = TRUE, selected = character(),
-    choices = unique(as.character(forest_rows()$study[forest_rows()$kind == "Selected effect"]))))
+  # Study names are sent on demand from df_filtered(), without triggering Summary model fits.
+  observeEvent(df_filtered(), {
+    df <- df_filtered()
+    choices <- if (nrow(df)) sort(unique(as.character(df$metaUI__study_id))) else character()
+    updateSelectizeInput(session, "forest_find", server = TRUE, selected = character(), choices = choices)
+  })
   observeEvent(input$forest_find, {
     req(nzchar(input$forest_find))
     position <- match(input$forest_find, metaUI_forest_order(forest_rows(), forest_studies(), forest_view$sort))
@@ -1239,7 +1334,15 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
   # FUNNEL PLOT -------------------------------------------------------------
 
   # Study-level effects for the bias analyses: Fisher z where correlations are fitted on r, converted before averaging.
-  bias_agg <- reactive(estimatesreactive()$bias_agg)
+  bias_agg <- reactive({
+    df <- df_filtered()
+    if (!nrow(df)) return(df)
+    cached <- attr(fit_cached, "peek")(df, models_to_run, correlation_dependent, aggregation_method[1])
+    if (!is.null(cached)) return(cached$bias_agg)
+    if (!identical(as.character(df$metaUI__es_type[1]), "COR")) return(df_agg())
+    bias_df <- metaUI_bias_data(df)
+    if (nrow(bias_df)) metaUI_aggregate(bias_df, correlation_dependent, aggregation_method[1]) else bias_df
+  })
   meta_agg <- reactive({
     df_agg <- bias_agg()
 
@@ -1432,7 +1535,7 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
       round_(sd(metaUI__df$metaUI__effect_size), 2), if (nzchar(metaUI_scale(metaUI__df$metaUI__es_type[1])$fit)) paste0(", on the ", metaUI_scale(metaUI__df$metaUI__es_type[1])$fit, " scale") else "", ".")))
   })
 
-  # The dots on the plot, as a list that needs no pointer.
+  # The dots on the plot, as a keyboard-accessible strip + expandable list with full details popovers.
   output$outlier_list <- renderUI({
     df <- df_filtered()
     effects <- df$metaUI__effect_size
@@ -1440,23 +1543,36 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     flagged <- df[effects < qs[[1]] - 1.5 * diff(qs) | effects > qs[[2]] + 1.5 * diff(qs), , drop = FALSE]
     if (!nrow(flagged)) return(p(class = "metaui-note", "No effects lie beyond 1.5 IQR."))
     flagged <- flagged[order(flagged$metaUI__effect_size), , drop = FALSE]
+    details <- metaUI_outlier_details(flagged, df, metaUI_eff_size_type_label, value_bounds = value_bounds, study_info = metaUI_study_info)
     # The stored z, which the z-score filter uses, so that the list explains that filter.
     z <- flagged$metaUI__es_z
     shown <- metaUI_show(flagged$metaUI__effect_size, df)
     # Sample size and sampling interval tell a small, noisy study from a precise one far from the rest.
     lower <- metaUI_show(flagged$metaUI__effect_size - stats::qnorm(.975) * flagged$metaUI__se, df)
     upper <- metaUI_show(flagged$metaUI__effect_size + stats::qnorm(.975) * flagged$metaUI__se, df)
+    if (!is.null(value_bounds)) {
+      lower <- pmin(pmax(lower, value_bounds[1]), value_bounds[2])
+      upper <- pmin(pmax(upper, value_bounds[1]), value_bounds[2])
+    }
     n <- flagged$metaUI__N
     has_n <- any(is.finite(n))
     two <- function(x) metaUI_minus(formatC(x, format = "f", digits = 2))
-    tags$details(class = "metaui-help", tags$summary(paste0("List the ", nrow(flagged), if (nrow(flagged) == 1L) " effect" else " effects", " beyond 1.5 IQR")),
-      div(class = "metaui-scroll", tags$table(class = "table metaui-custom metaui-stats metaui-outliers",
-        tags$thead(tags$tr(tags$th("Study"), if (has_n) tags$th(class = "num", HTML("<i>N</i>")), tags$th(class = "num", "Effect"), tags$th(class = "num", "95% CI"), tags$th(class = "num", HTML("<i>z</i>")))),
-        tags$tbody(lapply(seq_len(nrow(flagged)), function(i) tags$tr(tags$td(as.character(flagged$metaUI__study_id[i])),
-          if (has_n) tags$td(class = "num", if (is.finite(n[i])) format(round(n[i], 1), big.mark = ",") else ""),
-          tags$td(class = "num", two(shown[i])), tags$td(class = "num", paste0("[", two(lower[i]), ", ", two(upper[i]), "]")),
-          tags$td(class = "num", two(z[i]))))))),
-      p(class = "metaui-note", "95% CI: the effect\u2019s normal sampling interval, without shrinkage. A wide interval marks an imprecise estimate; a narrow one far from the rest is more likely to matter."))
+    tagList(
+      div(class = "metaui-outlier-kbd", role = "region", `aria-label` = "Inspect outlier points with keyboard",
+        tags$span(class = "metaui-outlier-kbd-label", "Inspect outlier points:"),
+        lapply(seq_len(nrow(flagged)), function(i) tags$button(type = "button", class = "metaui-outlier-kbd-btn",
+          `data-outlier-idx` = i - 1L, `aria-haspopup` = "dialog", `aria-expanded` = "false",
+          `aria-label` = details$summary[i], paste0(i, ". ", as.character(flagged$metaUI__study_id[i]))))),
+      tags$details(class = "metaui-help", tags$summary(paste0("List the ", nrow(flagged), if (nrow(flagged) == 1L) " effect" else " effects", " beyond 1.5 IQR")),
+        div(class = "metaui-scroll", tags$table(class = "table metaui-custom metaui-stats metaui-outliers",
+          tags$thead(tags$tr(tags$th("Study"), if (has_n) tags$th(class = "num", HTML("<i>N</i>")), tags$th(class = "num", "Effect"), tags$th(class = "num", "95% CI"), tags$th(class = "num", HTML("<i>z</i>")), tags$th("Details"))),
+          tags$tbody(lapply(seq_len(nrow(flagged)), function(i) tags$tr(tags$td(as.character(flagged$metaUI__study_id[i])),
+            if (has_n) tags$td(class = "num", if (is.finite(n[i])) format(round(n[i], 1), big.mark = ",") else ""),
+            tags$td(class = "num", two(shown[i])), tags$td(class = "num", paste0("[", two(lower[i]), ", ", two(upper[i]), "]")),
+            tags$td(class = "num", two(z[i])),
+            tags$td(tags$button(type = "button", class = "metaui-outlier-detail-btn", `data-outlier-idx` = i - 1L,
+              `aria-haspopup` = "dialog", `aria-expanded` = "false", `aria-label` = paste("Show full details for", details$title[i]), "Details"))))))),
+        p(class = "metaui-note", "95% CI: the effect\u2019s normal sampling interval, without shrinkage. A wide interval marks an imprecise estimate; a narrow one far from the rest is more likely to matter.")))
   })
 
   # LEAVE ONE STUDY OUT -----------------------------------------------------
@@ -1465,10 +1581,22 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
   # Visitors can leave out one study or, where sources (articles) are given, one source at a time.
   loo_source <- reactive({
     df <- df_filtered()
-    results <- estimatesreactive()
+    if (length(unique(df$metaUI__study_id)) < 3L) return(list(error = "Leaving out one study at a time needs at least three studies."))
+    cached <- attr(fit_cached, "peek")(df, models_to_run, correlation_dependent, aggregation_method[1])
+    if (!is.null(cached)) {
+      results <- cached
+      src_models <- models_to_run
+    } else {
+      idx <- unique(c(
+        if (!is.null(primary_model)) which(models_to_run$name == primary_model),
+        which(models_to_run$code %in% c(metaUI_code_multilevel, metaUI_code_random) & !models_to_run$aggregated)
+      ))
+      src_models <- models_to_run[idx, , drop = FALSE]
+      results <- if (nrow(src_models)) subset_fit_cache(df, src_models, correlation_dependent, aggregation_method[1], prediction_level)
+        else list(table = data.frame(Model = character(), status = character(), stringsAsFactors = FALSE), loo = list(), fits = list(), fit_data = df, precomputed = FALSE)
+    }
     req(results)
     table <- results$table
-    if (length(unique(df$metaUI__study_id)) < 3L) return(list(error = "Leaving out one study at a time needs at least three studies."))
     usable <- function(i) length(i) == 1L && table$status[i] == "ok" && !is.null(results$loo[[i]]) && is.null(results$loo[[i]]$reason)
     # Saved opening fits were timed when the app was built; in the browser (webR), fits run about 1.5 to 3 times slower
     # than in R with one BLAS thread (benchmarks of the multilevel and CHE models, 8 to 120 studies).
@@ -1476,12 +1604,12 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     column <- function(name, i) if (is.null(table[[name]])) NA_real_ else table[[name]][i]
     from_row <- function(i) list(loo = results$loo[[i]], full = c(es = table$fit_es[i], LCL = table$fit_LCL[i], UCL = table$fit_UCL[i],
         se = column("fit_se", i), PI_LCL = column("fit_PI_LCL", i), PI_UCL = column("fit_PI_UCL", i), tau = column("tau", i)),
-      spec = models_to_run[i, , drop = FALSE], seconds = table$fit_seconds[i] * slower, model = table$Model[i],
+      spec = src_models[i, , drop = FALSE], seconds = table$fit_seconds[i] * slower, model = table$Model[i],
       interval = metaUI_loo_interval_label(if (is.null(table$interval_type)) NA_character_ else table$interval_type[i]))
     primary <- primary_index(table)
     # The model whose refits the visitor can ask for: the primary model, or without one the multilevel model
     # (the standard random-effects model when every study has one effect).
-    multilevel <- which(models_to_run$code %in% c(metaUI_code_multilevel, metaUI_code_random) & !models_to_run$aggregated & table$status == "ok")
+    multilevel <- which(src_models$code %in% c(metaUI_code_multilevel, metaUI_code_random) & !src_models$aggregated & table$status == "ok")
     target <- if (length(primary)) primary[1] else if (length(multilevel)) multilevel[1] else integer()
     refit <- if (length(target) && table$status[target] == "ok") from_row(target)
     if (length(primary) && usable(primary[1])) return(c(from_row(primary[1]), list(primary = TRUE, why = NULL, refit = refit)))
@@ -1684,6 +1812,9 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     qs <- quantile(effects, c(.25, .5, .75))
     bounds <- c(qs[[1]] - 1.5 * diff(qs[c(1, 3)]), qs[[3]] + 1.5 * diff(qs[c(1, 3)]))
     outliers <- df[effects < bounds[1] | effects > bounds[2], , drop = FALSE]
+    if (nrow(outliers)) outliers <- outliers[order(outliers$metaUI__effect_size), , drop = FALSE]
+    outlier_details <- metaUI_outlier_details(outliers, df, metaUI_eff_size_type_label, value_bounds = value_bounds, study_info = metaUI_study_info)
+    outlier_payload <- lapply(seq_len(nrow(outliers)), function(i) list(title = outlier_details$title[i], html = outlier_details$html[i]))
     # Which effects stand out is settled on the fitting scale; the plot shows them as visitors read them.
     z <- outliers$metaUI__es_z # the z the filter uses
     # Ratios are binned and drawn on the log scale, with the axis and values given as ratios.
@@ -1705,13 +1836,28 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     ink <- plot_colours$ink
     axis_font <- list(size = 13, color = plot_colours$slate)
     strip <- top * 1.13
+    # Stack coincident or near-coincident outlier markers vertically so every point is individually hoverable and tappable.
+    outlier_y <- rep(strip, nrow(outliers))
+    if (nrow(outliers) > 1L) {
+      x_tol <- diff(span) * 0.015
+      y_step <- top * 0.055
+      for (i in seq_len(nrow(outliers))) {
+        lvl <- 0L
+        while (any(seq_len(i - 1L) > 0L & abs(outliers$metaUI__effect_size[seq_len(i - 1L)] - outliers$metaUI__effect_size[i]) <= x_tol &
+            abs(outlier_y[seq_len(i - 1L)] - (strip + lvl * y_step)) < y_step * 0.5)) {
+          lvl <- lvl + 1L
+        }
+        outlier_y[i] <- strip + lvl * y_step
+      }
+    }
+    y_upper <- max(top * 1.3, if (length(outlier_y)) max(outlier_y) + top * 0.12 else 0)
 
     p <- plotly::plot_ly(x = (breaks[-1] + breaks[-length(breaks)]) / 2, y = counts, width = diff(breaks), type = "bar",
         marker = list(color = plot_colours$bars, line = list(color = plot_colours$background, width = 1)),
         customdata = as_read((breaks[-1] + breaks[-length(breaks)]) / 2), hovertemplate = "%{y} effects around %{customdata:.2f}<extra></extra>", showlegend = FALSE) %>%
-      plotly::add_trace(x = outliers$metaUI__effect_size, y = rep(strip, nrow(outliers)), type = "scatter", mode = "markers", inherit = FALSE, showlegend = FALSE,
-        marker = list(color = plot_colours$slate, size = 6), text = paste0(outliers$metaUI__study_id, ": ", round(as_read(outliers$metaUI__effect_size), 2), " (z = ", round(z, 2), ")"),
-        hovertemplate = "%{text}<extra></extra>") %>%
+      plotly::add_trace(x = outliers$metaUI__effect_size, y = outlier_y, type = "scatter", mode = "markers", inherit = FALSE, showlegend = FALSE,
+        marker = list(color = plot_colours$slate, size = 8, line = list(color = plot_colours$background, width = 1)),
+        customdata = outlier_payload, hoverinfo = "none") %>%
       plotly::config(displayModeBar = FALSE) %>%
       plotly::layout(bargap = 0, font = list(family = metaui_plotly_font, color = ink),
         paper_bgcolor = plot_colours$background, plot_bgcolor = plot_colours$background,
@@ -1724,7 +1870,7 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
           if (any(outliers$metaUI__effect_size < qs[[1]])) list(x = min(outliers$metaUI__effect_size), y = strip, yshift = -9, text = "beyond 1.5 IQR", showarrow = FALSE, xanchor = "left", yanchor = "top", font = list(size = 13, color = plot_colours$slate)),
           if (any(outliers$metaUI__effect_size > qs[[3]])) list(x = max(outliers$metaUI__effect_size), y = strip, yshift = -9, text = "beyond 1.5 IQR", showarrow = FALSE, xanchor = "right", yanchor = "top", font = list(size = 13, color = plot_colours$slate))),
         xaxis = list(title = list(text = metaUI_label_html(metaUI_eff_size_type_label), font = list(size = 13.5)), range = span, tickmode = "array", tickvals = ticks, ticktext = tick_text, tickfont = axis_font, zeroline = FALSE, showgrid = FALSE, fixedrange = TRUE, showline = TRUE, linecolor = plot_colours$slate, linewidth = 1, ticks = "outside", ticklen = 3, tickcolor = plot_colours$slate),
-        yaxis = list(title = list(text = "Effects", font = list(size = 13.5)), tickfont = axis_font, gridcolor = plot_colours$grid, zeroline = FALSE, fixedrange = TRUE, range = c(0, top * 1.3), rangemode = "normal", tick0 = 0, tickvals = { ticks <- unique(floor(pretty(c(0, top), 5))); ticks[ticks <= top] }))
+        yaxis = list(title = list(text = "Effects", font = list(size = 13.5)), tickfont = axis_font, gridcolor = plot_colours$grid, zeroline = FALSE, fixedrange = TRUE, range = c(0, y_upper), rangemode = "normal", tick0 = 0, tickvals = { ticks <- unique(floor(pretty(c(0, top), 5))); ticks[ticks <= top] }))
     p
   })
 
