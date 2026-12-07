@@ -8,6 +8,7 @@
 "jsonlite","2.0.0"
 "metafor","5.2.1"
 "methods","4.6.1"
+"parallel","4.6.1"
 "plotly","4.12.1"
 "poibin","1.6"
 "puniform","0.2.8"

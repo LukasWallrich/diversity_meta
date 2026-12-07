@@ -39,6 +39,9 @@ if (!suppressMessages(requireNamespace("metafor", quietly = TRUE))) {
 if (!suppressMessages(requireNamespace("methods", quietly = TRUE))) {
   stop("Missing dependency: methods. Install dependencies before launching; see dependencies.csv.")
   }
+if (!suppressMessages(requireNamespace("parallel", quietly = TRUE))) {
+  stop("Missing dependency: parallel. Install dependencies before launching; see dependencies.csv.")
+  }
 if (!suppressMessages(requireNamespace("plotly", quietly = TRUE))) {
   stop("Missing dependency: plotly. Install dependencies before launching; see dependencies.csv.")
   }

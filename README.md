@@ -19,7 +19,7 @@ The materials are best accessible through the [webpage](https://lukaswallrich.gi
 
 The [live app](https://lukaswallrich.shinyapps.io/diversity_meta/) is built with [metaUI](https://github.com/LukasWallrich/metaUI) by `web_app/build_metaui_app.R`, which writes the app to `web_app/metaui_app`. It is deployed to the `lukaswallrich` account on shinyapps.io (app ID `11790098`). GitHub pushes do not automatically redeploy the app.
 
-The app fits the paper's main model (correlated and hierarchical effects, on the attenuation-corrected r scale) and reports 80% prediction intervals, as in the paper. Building needs metaUI 0.2.0.9026 or later; the built app needs only the CRAN packages listed in `web_app/metaui_app/dependencies.csv`.
+The app fits the paper's main model (correlated and hierarchical effects, on the attenuation-corrected r scale) and reports 80% prediction intervals, as in the paper. Building needs metaUI 0.2.0.9028 or later; the built app needs only the CRAN packages listed in `web_app/metaui_app/dependencies.csv`.
 
 The app first published with the paper was generated with metaUI 0.1.2 by `web_app/generate_app.Rmd` and then edited by hand. Its code is preserved at git tag `app-metaui-0.1.2`. `web_app/build_references.R` builds `web_app/references.rds`, which links each source to its reference.
 
