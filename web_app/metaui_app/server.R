@@ -174,6 +174,7 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
     if (length(metaUI_computation_specs(metaUI__df))) df <- metaUI_select_computation(df,
       if (is.null(input$computation)) "primary" else input$computation, contract = source_df)
     attr(df, "metaUI_source_data") <- source_df
+    attr(df, "metaUI_author_es_label") <- metaUI_has_author_es_label(source_df)
     attr(df, "metaUI_applied_filters") <- applied_filters
     attr(df, "metaUI_upload_info") <- state_values$upload_info # label results with the data they used
     attr(df, "metaUI_filter_report") <- list(available_rows = available_rows,
@@ -262,7 +263,130 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
   # Data for forest plot and table ------------------------------------------
   # Starts with the default analysis precomputed at build (metaUI_opening), if still valid.
   fit_cached <- metaUI_fit_cache(3, seed = metaUI_opening$fit)
+  # Shared cache for single- or subset-model fits used by non-Summary tabs (Moderation,
+  # Forest plot, Publication bias, Outlier diagnostics) and background Summary seeding.
+  subset_fit_cache <- metaUI_fit_cache(3)
   fit_status_state <- reactiveVal(NULL)
+
+  # Incremental background fitting of Summary models after a visible non-Summary tab updates.
+  # Steps one model per later::later() tick so the single R worker stays responsive to clicks,
+  # reuses single-model fits already computed for the visible tab, and cancels cleanly on new updates.
+  bg_state <- new.env(parent = emptyenv())
+  bg_state$gen <- 0L
+  bg_state$active <- FALSE
+  bg_state$df <- NULL
+  bg_state$ctx <- NULL
+  bg_state$parts <- NULL
+  bg_state$compute_seconds <- 0
+  bg_state$latest <- NULL
+
+  bg_cancel <- function(clear_parts = FALSE, clear_latest = FALSE) {
+    bg_state$gen <- bg_state$gen + 1L
+    bg_state$active <- FALSE
+    if (isTRUE(clear_parts)) {
+      bg_state$df <- NULL
+      bg_state$ctx <- NULL
+      bg_state$parts <- NULL
+      bg_state$compute_seconds <- 0
+    }
+    if (isTRUE(clear_latest)) bg_state$latest <- NULL
+  }
+  session$onSessionEnded(function() bg_cancel(clear_parts = TRUE, clear_latest = TRUE))
+
+  # Cancel any queued background tick so an interactive non-Summary fit runs and flushes first,
+  # then resume remaining models from bg_state$parts once the visible response has flushed.
+  bg_yield <- function() {
+    if (!isTRUE(bg_state$active)) return(invisible(NULL))
+    bg_state$gen <- bg_state$gen + 1L
+    gen <- bg_state$gen
+    session$onFlushed(function() {
+      if (!isTRUE(session$isClosed()) && isTRUE(bg_state$active) && identical(bg_state$gen, gen)) {
+        later::later(function() bg_step(gen), delay = 0.05)
+      }
+    }, once = TRUE)
+    invisible(NULL)
+  }
+
+  bg_seed_from_subset <- function(df, i) {
+    sub_spec <- models_to_run[i, , drop = FALSE]
+    sub_hit <- attr(subset_fit_cache, "peek_model")(df, sub_spec, correlation_dependent, aggregation_method[1])
+    if (is.null(sub_hit) || is.null(sub_hit$row) || nrow(sub_hit$row) != 1L) return(NULL)
+    row <- sub_hit$row
+    row$cache_hit <- NULL
+    row$pet_peese_selected <- NULL
+    row$role <- metaUI_model_role(sub_spec, NA_character_)
+    list(row = row, fit = sub_hit$fit, component = sub_hit$component, loo = sub_hit$loo)
+  }
+
+  bg_step <- function(gen) {
+    if (isTRUE(session$isClosed()) || !isTRUE(bg_state$active) || !identical(bg_state$gen, gen)) return(invisible(NULL))
+    df <- bg_state$df
+    if (is.null(df) || !nrow(df)) { bg_state$active <- FALSE; return(invisible(NULL)) }
+    if (!is.null(attr(fit_cached, "peek")(df, models_to_run, correlation_dependent, aggregation_method[1]))) {
+      bg_state$active <- FALSE
+      return(invisible(NULL))
+    }
+    step_outcome <- tryCatch({
+      t0 <- proc.time()[["elapsed"]]
+      if (is.null(bg_state$ctx)) {
+        bg_state$ctx <- metaUI_fit_prepare(df, correlation_dependent, aggregation_method[1])
+      }
+      # Check subset_fit_cache before each tick so models fitted by other tabs mid-job are reused.
+      for (j in which(vapply(bg_state$parts, is.null, logical(1)))) {
+        seeded <- bg_seed_from_subset(df, j)
+        if (!is.null(seeded)) bg_state$parts[[j]] <- seeded
+      }
+      pending <- which(vapply(bg_state$parts, is.null, logical(1)))
+      if (length(pending)) {
+        i <- pending[1]
+        bg_state$parts[[i]] <- metaUI_fit_one_model(models_to_run[i, , drop = FALSE], bg_state$ctx, correlation_dependent, prediction_level)
+      }
+      bg_state$compute_seconds <- bg_state$compute_seconds + (proc.time()[["elapsed"]] - t0)
+      remaining <- which(vapply(bg_state$parts, is.null, logical(1)))
+      if (length(remaining)) {
+        list(state = "more")
+      } else {
+        res <- metaUI_fit_assemble(bg_state$ctx, bg_state$parts, models_to_run)
+        res$table$cache_hit <- FALSE
+        res$cache_hit <- FALSE
+        res$calculation_seconds <- bg_state$compute_seconds
+        list(state = "done", result = res)
+      }
+    }, error = function(e) {
+      list(state = "error", message = conditionMessage(e))
+    })
+    if (!identical(bg_state$gen, gen)) return(invisible(NULL))
+    if (identical(step_outcome$state, "error")) {
+      bg_cancel(clear_parts = TRUE, clear_latest = TRUE)
+      fit_status_state(list(df = df, status = "deferred", precomputed = FALSE, cache_hit = FALSE, seconds = NA_real_))
+      return(invisible(NULL))
+    }
+    if (identical(step_outcome$state, "more")) {
+      later::later(function() bg_step(gen), delay = 0.02)
+      return(invisible(NULL))
+    }
+    res <- step_outcome$result
+    attr(fit_cached, "put")(df, models_to_run, correlation_dependent, aggregation_method[1], res)
+    bg_state$latest <- list(df = df, result = res)
+    bg_state$active <- FALSE
+    fit_status_state(list(df = df, status = "done", precomputed = FALSE, cache_hit = FALSE, seconds = bg_state$compute_seconds))
+    invisible(NULL)
+  }
+
+  bg_start <- function(df) {
+    bg_cancel(clear_parts = TRUE, clear_latest = TRUE)
+    if (is.null(df) || !nrow(df) || !nrow(models_to_run)) return(invisible(NULL))
+    if (!is.null(attr(fit_cached, "peek")(df, models_to_run, correlation_dependent, aggregation_method[1]))) return(invisible(NULL))
+    gen <- bg_state$gen
+    bg_state$df <- df
+    bg_state$ctx <- NULL
+    bg_state$parts <- vector("list", nrow(models_to_run))
+    bg_state$compute_seconds <- 0
+    bg_state$active <- TRUE
+    fit_status_state(list(df = df, status = "fitting", precomputed = FALSE, cache_hit = FALSE, seconds = NA_real_))
+    later::later(function() bg_step(gen), delay = 0.05)
+    invisible(NULL)
+  }
 
   estimatesreactive <- reactive({
     df <- df_filtered()
@@ -270,8 +394,75 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
     # Check if there are any studies left after filtering
     if (nrow(df) == 0) return(NULL)
 
-   state_values$ever_analyzed <- TRUE
+    state_values$ever_analyzed <- TRUE
 
+    peeked <- attr(fit_cached, "peek")(df, models_to_run, correlation_dependent, aggregation_method[1])
+    if (!is.null(peeked)) {
+      bg_cancel(clear_parts = FALSE)
+      res <- fit_cached(df, models_to_run, correlation_dependent, aggregation_method[1], prediction_level)
+      prev_st <- isolate(fit_status_state())
+      if (is.null(prev_st) || !identical(prev_st$df, df) || !identical(prev_st$status, "done")) {
+        fit_status_state(list(df = df, status = "done", precomputed = isTRUE(res$precomputed), cache_hit = isTRUE(res$cache_hit), seconds = res$calculation_seconds))
+      }
+      go_now <- as.integer(if (is.null(isolate(input$go))) 0L else isolate(input$go))
+      session$onFlushed(function() session$sendCustomMessage("metaui_fit_done", list(go = go_now)), once = TRUE)
+      return(res)
+    }
+    if (!is.null(bg_state$latest) && identical(bg_state$latest$df, df)) {
+      bg_cancel(clear_parts = FALSE)
+      res <- bg_state$latest$result
+      res$cache_hit <- FALSE
+      prev_st <- isolate(fit_status_state())
+      if (is.null(prev_st) || !identical(prev_st$df, df) || !identical(prev_st$status, "done")) {
+        fit_status_state(list(df = df, status = "done", precomputed = FALSE, cache_hit = FALSE, seconds = res$calculation_seconds))
+      }
+      go_now <- as.integer(if (is.null(isolate(input$go))) 0L else isolate(input$go))
+      session$onFlushed(function() session$sendCustomMessage("metaui_fit_done", list(go = go_now)), once = TRUE)
+      return(res)
+    }
+
+    # If background fitting already finished some models for this exact selection, reuse them and finish only the rest.
+    if (identical(bg_state$df, df) && !is.null(bg_state$parts) && length(bg_state$parts) == nrow(models_to_run)) {
+      ctx <- bg_state$ctx
+      parts <- bg_state$parts
+      prior_seconds <- bg_state$compute_seconds
+      bg_cancel(clear_parts = TRUE)
+      started <- proc.time()[["elapsed"]]
+      if (is.null(ctx)) ctx <- metaUI_fit_prepare(df, correlation_dependent, aggregation_method[1])
+      for (j in seq_len(nrow(models_to_run))) {
+        if (is.null(parts[[j]])) {
+          seeded <- bg_seed_from_subset(df, j)
+          if (!is.null(seeded)) parts[[j]] <- seeded
+        }
+      }
+      pending <- which(vapply(parts, is.null, logical(1)))
+      if (length(pending)) {
+        prog_state <- new.env(parent = emptyenv())
+        on.exit(if (!is.null(prog_state$prog)) prog_state$prog$close(), add = TRUE)
+        for (k_idx in seq_along(pending)) {
+          i <- pending[k_idx]
+          if (is.null(prog_state$prog)) {
+            prog_state$prog <- shiny::Progress$new(session, min = 0, max = length(pending))
+            prog_state$prog$set(message = "Updating results")
+          }
+          prog_state$prog$set(value = k_idx - 1, detail = sprintf("Fitting %s (%d of %d)", models_to_run$name[i], k_idx, length(pending)))
+          parts[[i]] <- metaUI_fit_one_model(models_to_run[i, , drop = FALSE], ctx, correlation_dependent, prediction_level)
+        }
+      }
+      total_seconds <- prior_seconds + (proc.time()[["elapsed"]] - started)
+      res <- metaUI_fit_assemble(ctx, parts, models_to_run)
+      res$table$cache_hit <- FALSE
+      res$cache_hit <- FALSE
+      res$calculation_seconds <- total_seconds
+      attr(fit_cached, "put")(df, models_to_run, correlation_dependent, aggregation_method[1], res)
+      bg_state$latest <- list(df = df, result = res)
+      fit_status_state(list(df = df, status = "done", precomputed = FALSE, cache_hit = FALSE, seconds = total_seconds))
+      go_now <- as.integer(if (is.null(isolate(input$go))) 0L else isolate(input$go))
+      session$onFlushed(function() session$sendCustomMessage("metaui_fit_done", list(go = go_now)), once = TRUE)
+      return(res)
+    }
+
+    bg_cancel(clear_parts = TRUE)
     prog_state <- new.env(parent = emptyenv())
     on.exit(if (!is.null(prog_state$prog)) prog_state$prog$close(), add = TRUE)
     res <- fit_cached(df, models_to_run, correlation_dependent, aggregation_method[1], prediction_level,
@@ -282,17 +473,40 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
         }
         prog_state$prog$set(value = i - 1, detail = sprintf("Fitting %s (%d of %d)", name, i, total))
       })
-    fit_status_state(list(df = df, precomputed = isTRUE(res$precomputed), cache_hit = isTRUE(res$cache_hit), seconds = res$calculation_seconds))
+    fit_status_state(list(df = df, status = "done", precomputed = isTRUE(res$precomputed), cache_hit = isTRUE(res$cache_hit), seconds = res$calculation_seconds))
     go_now <- as.integer(if (is.null(isolate(input$go))) 0L else isolate(input$go))
     session$onFlushed(function() session$sendCustomMessage("metaui_fit_done", list(go = go_now)), once = TRUE)
     res
   })
 
-  # Tell the browser when the visible tab finishes flushing for this update without forcing
-  # full Summary model refits when the visitor is on another tab (such as Moderation or Sample).
+  # Clear any prior background job or status before visible-tab reactives run for this update.
+  observeEvent(input$go, {
+    bg_cancel(clear_parts = TRUE, clear_latest = TRUE)
+    fit_status_state(NULL)
+  }, priority = 10)
+
+  # Yield queued background Summary ticks behind interactive moderator, leave-one-out, and tab actions
+  # so the single R worker serves the interactive request first, then resumes without losing completed models.
+  observeEvent(input$loo_refit, bg_yield(), ignoreInit = TRUE, priority = 10)
+  observeEvent(input$metaui_tabs, {
+    if (!identical(input$metaui_tabs, "Summary")) bg_yield()
+  }, ignoreInit = TRUE, priority = 10)
+  
+  observeEvent(input$moderator, bg_yield(), ignoreInit = TRUE, priority = 10)
+  
+
+  # Tell the browser when the visible tab finishes flushing for this update, then start fitting
+  # Summary models incrementally in the background when the visitor is on another tab.
   observeEvent(input$go, {
     go_val <- as.integer(input$go)
-    session$onFlushed(function() session$sendCustomMessage("metaui_fit_done", list(go = go_val)), once = TRUE)
+    session$onFlushed(function() {
+      session$sendCustomMessage("metaui_fit_done", list(go = go_val))
+      tab_now <- isolate(input$metaui_tabs)
+      if (!is.null(tab_now) && !identical(tab_now, "Summary")) {
+        df_now <- tryCatch(isolate(df_filtered()), error = function(e) NULL)
+        if (!is.null(df_now) && nrow(df_now)) bg_start(df_now)
+      }
+    }, once = TRUE)
   }, priority = -10)
 
   # Results replace the opening view only when they exist, so visitors never see empty sections.
@@ -311,6 +525,8 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
     if (!nrow(df)) return("")
     st <- fit_status_state()
     if (!is.null(st) && identical(st$df, df)) {
+      if (identical(st$status, "fitting")) return("Summary models are fitting in the background\u2026")
+      if (identical(st$status, "deferred")) return("Summary models fit when you open Summary.")
       if (isTRUE(st$precomputed)) return("Precomputed when this app was built.")
       if (isTRUE(st$cache_hit)) return("Reused identical earlier fits.")
       return(sprintf("Fitted in %.2f s.", st$seconds))
@@ -319,12 +535,15 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
     if (!is.null(peeked)) {
       return(if (isTRUE(peeked$precomputed)) "Precomputed when this app was built." else "Reused identical earlier fits.")
     }
+    if (!is.null(bg_state$latest) && identical(bg_state$latest$df, df)) {
+      return(sprintf("Fitted in %.2f s.", bg_state$latest$result$calculation_seconds))
+    }
     if (is.null(input$metaui_tabs) || identical(input$metaui_tabs, "Summary")) {
       result <- estimatesreactive()
       req(result)
       return(if (isTRUE(result$precomputed)) "Precomputed when this app was built." else if (result$cache_hit) "Reused identical earlier fits." else sprintf("Fitted in %.2f s.", result$calculation_seconds))
     }
-    "Summary models fit when you open Summary."
+    "Summary models are fitting in the background\u2026"
   })
   outputOptions(output, "calculation_status", suspendWhenHidden = FALSE)
 
@@ -572,14 +791,16 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
     fmt <- function(x) metaUI_minus(formatC(x, format = "f", digits = digits))
     # Default models give 95% intervals; custom models are labelled as their authors declared them.
     type <- if (is.na(row$interval_type)) "" else row$interval_type
-    interval <- gsub(" ", "\u00a0", if (startsWith(type, "Confidence interval (coverage model-dependent)")) ci_label else
+    interval <- if (startsWith(type, "Confidence interval (coverage model-dependent)")) ci_label else
       if (startsWith(type, "95% central credible")) "95% credible interval" else
-      if (!nzchar(type) || grepl("unknown", type, fixed = TRUE)) "interval (coverage unknown)" else htmltools::htmlEscape(type), fixed = TRUE)
+      if (!nzchar(type) || grepl("unknown", type, fixed = TRUE)) "interval (coverage unknown)" else htmltools::htmlEscape(type)
     unit <- metaUI_count_unit(row, length(unique(df_filtered()$metaUI__study_id)))
     if (isTRUE(as.numeric(row$k) == 1)) unit <- c(studies = "study", effects = "effect", "")[[if (unit %in% c("studies", "effects")) unit else 3L]]
     div(class = "metaui-primary", role = "region", `aria-label` = "Primary analysis",
       if (row$status == "ok") tags$p(class = "metaui-primary-value", HTML(paste0("Estimated effect: ", metaUI_label_html(if (metaUI__df$metaUI__es_type[1] %in% c("ZCOR", "COR")) "r" else metaUI_eff_size_type_label), " = <b>", fmt(row$es), "</b>, ",
-        if (is.na(row$LCL) || is.na(row$UCL)) "no interval reported" else paste0(interval, "\u00a0[", fmt(row$LCL), ", ", fmt(row$UCL), "]"))))
+        if (is.na(row$LCL) || is.na(row$UCL)) "no interval reported"
+        else if (nchar(interval) <= 10L) paste0('<span class="metaui-ci-nowrap">', interval, " [", fmt(row$LCL), ", ", fmt(row$UCL), "]</span>")
+        else paste0(interval, ' <span class="metaui-ci-nowrap">[', fmt(row$LCL), ", ", fmt(row$UCL), "]</span>"))))
       else tags$p(class = "metaui-primary-gap", tags$b("Not estimated for this selection: "), metaUI_visitor_reason(row$reason, row$warnings), " The app does not substitute another model.", HTML(metaUI_author_reason(row$reason))),
       # The headline already gives the sign and the interval; this adds what it cannot.
       { reading <- if (row$status == "ok") trimws(paste0(
@@ -1064,11 +1285,7 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     value
   })
 
-  # Shared cache for single- or subset-model fits used by non-Summary tabs (Moderation,
-  # Forest plot, Outlier diagnostics) so updating filters there never forces every Summary model to refit.
-  subset_fit_cache <- metaUI_fit_cache(3)
   moderation_reference <- reactive({
-    fit_status_state()
     df <- df_filtered()
     if (!nrow(df)) return(NULL)
     cached_all <- attr(fit_cached, "peek")(df, models_to_run, correlation_dependent, aggregation_method[1])
@@ -1557,21 +1774,22 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     n <- flagged$metaUI__N
     has_n <- any(is.finite(n))
     two <- function(x) metaUI_minus(formatC(x, format = "f", digits = 2))
+    has_effect_lbl <- any(nzchar(details$effect_label))
     tagList(
       div(class = "metaui-outlier-kbd", role = "region", `aria-label` = "Inspect outlier points with keyboard",
         tags$span(class = "metaui-outlier-kbd-label", "Inspect outlier points:"),
         lapply(seq_len(nrow(flagged)), function(i) tags$button(type = "button", class = "metaui-outlier-kbd-btn",
-          `data-outlier-idx` = i - 1L, `aria-haspopup` = "dialog", `aria-expanded` = "false",
-          `aria-label` = details$summary[i], paste0(i, ". ", as.character(flagged$metaUI__study_id[i]))))),
+          `data-outlier-idx` = i - 1L, `aria-controls` = "metaui-outlier-details", `aria-expanded` = "false",
+          `aria-label` = details$summary[i], paste0(i, ". ", details$title[i])))),
       tags$details(class = "metaui-help", tags$summary(paste0("List the ", nrow(flagged), if (nrow(flagged) == 1L) " effect" else " effects", " beyond 1.5 IQR")),
         div(class = "metaui-scroll", tags$table(class = "table metaui-custom metaui-stats metaui-outliers",
-          tags$thead(tags$tr(tags$th("Study"), if (has_n) tags$th(class = "num", HTML("<i>N</i>")), tags$th(class = "num", "Effect"), tags$th(class = "num", "95% CI"), tags$th(class = "num", HTML("<i>z</i>")), tags$th("Details"))),
-          tags$tbody(lapply(seq_len(nrow(flagged)), function(i) tags$tr(tags$td(as.character(flagged$metaUI__study_id[i])),
+          tags$thead(tags$tr(tags$th(if (has_effect_lbl) "Study & effect" else "Study"), if (has_n) tags$th(class = "num", HTML("<i>N</i>")), tags$th(class = "num", "Effect"), tags$th(class = "num", "95% CI"), tags$th(class = "num", HTML("<i>z</i>")), tags$th("Details"))),
+          tags$tbody(lapply(seq_len(nrow(flagged)), function(i) tags$tr(tags$td(details$title[i]),
             if (has_n) tags$td(class = "num", if (is.finite(n[i])) format(round(n[i], 1), big.mark = ",") else ""),
             tags$td(class = "num", two(shown[i])), tags$td(class = "num", paste0("[", two(lower[i]), ", ", two(upper[i]), "]")),
             tags$td(class = "num", two(z[i])),
             tags$td(tags$button(type = "button", class = "metaui-outlier-detail-btn", `data-outlier-idx` = i - 1L,
-              `aria-haspopup` = "dialog", `aria-expanded` = "false", `aria-label` = paste("Show full details for", details$title[i]), "Details"))))))),
+              `aria-controls` = "metaui-outlier-details", `aria-expanded` = "false", `aria-label` = paste("Show full details for", details$title[i]), "Details"))))))),
         p(class = "metaui-note", "95% CI: the effect\u2019s normal sampling interval, without shrinkage. A wide interval marks an imprecise estimate; a narrow one far from the rest is more likely to matter.")))
   })
 
@@ -1814,7 +2032,7 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     outliers <- df[effects < bounds[1] | effects > bounds[2], , drop = FALSE]
     if (nrow(outliers)) outliers <- outliers[order(outliers$metaUI__effect_size), , drop = FALSE]
     outlier_details <- metaUI_outlier_details(outliers, df, metaUI_eff_size_type_label, value_bounds = value_bounds, study_info = metaUI_study_info)
-    outlier_payload <- lapply(seq_len(nrow(outliers)), function(i) list(title = outlier_details$title[i], html = outlier_details$html[i]))
+    outlier_payload <- lapply(seq_len(nrow(outliers)), function(i) list(title = outlier_details$title[i], tooltip = outlier_details$tooltip_html[i], html = outlier_details$html[i]))
     # Which effects stand out is settled on the fitting scale; the plot shows them as visitors read them.
     z <- outliers$metaUI__es_z # the z the filter uses
     # Ratios are binned and drawn on the log scale, with the axis and values given as ratios.
@@ -1857,9 +2075,9 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
         customdata = as_read((breaks[-1] + breaks[-length(breaks)]) / 2), hovertemplate = "%{y} effects around %{customdata:.2f}<extra></extra>", showlegend = FALSE) %>%
       plotly::add_trace(x = outliers$metaUI__effect_size, y = outlier_y, type = "scatter", mode = "markers", inherit = FALSE, showlegend = FALSE,
         marker = list(color = plot_colours$slate, size = 8, line = list(color = plot_colours$background, width = 1)),
-        customdata = outlier_payload, hoverinfo = "none") %>%
+        customdata = outlier_payload, text = rep("", nrow(outliers)), hoverinfo = "text") %>%
       plotly::config(displayModeBar = FALSE) %>%
-      plotly::layout(bargap = 0, font = list(family = metaui_plotly_font, color = ink),
+      plotly::layout(bargap = 0, hovermode = "closest", font = list(family = metaui_plotly_font, color = ink),
         paper_bgcolor = plot_colours$background, plot_bgcolor = plot_colours$background,
         margin = list(l = 44, r = 12, t = 8, b = 48),
         shapes = list(list(type = "line", x0 = 0, x1 = 0, y0 = 0, y1 = top * 1.05, line = list(color = plot_colours$slate, width = 1), layer = "above"),
@@ -2078,7 +2296,10 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
       showModal(modalDialog(title = "Invalid upload", conditionMessage(upload)))
       return()
     }
+    bg_cancel(clear_parts = TRUE)
+    bg_state$latest <- NULL
     attr(fit_cached, "clear")()
+    attr(subset_fit_cache, "clear")()
     # Moderation exists only in apps with filters.
     if (exists("moderator_store")) rm(list = ls(moderator_store, all.names = TRUE), envir = moderator_store)
     state_values$uploaded_data <- upload$data

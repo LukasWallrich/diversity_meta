@@ -3,7 +3,7 @@
 # The app is written to web_app/metaui_app/ and deployed from there.
 # metaUI is needed only to build; the generated app lists its own CRAN dependencies.
 suppressPackageStartupMessages({library(metaUI); library(dplyr); library(forcats)})
-stopifnot(packageVersion("metaUI") >= "0.2.0.9022") # r-scale fitting, primary_note, selected-data download
+stopifnot(packageVersion("metaUI") >= "0.2.0.9026") # r-scale fitting, primary_note, selected-data download
 
 my_data <- readRDS("SM2 - Analysis/data/full_dataset.rds")
 refs <- readRDS("web_app/references.rds")
@@ -47,6 +47,12 @@ my_data <- my_data %>%
       if (n_distinct(.study) > 1L && n_distinct(.sample) > 1L) paste0("study ", .study, ", sample ", .sample)
       else if (n_distinct(.study) > 1L) paste0("study ", .study) else paste0("sample ", .sample))) %>%
   select(-.part, -.study, -.sample) %>%
+  ungroup() %>%
+  # Each effect is named by its diversity and performance measures; effects that share both (such as repeated
+  # waves) are counted, "(2 of 9)".
+  mutate(effect_label = paste0(coalesce(div_specific, as.character(sub_dom)), " · ", name_perf)) %>%
+  group_by(articlestudy, effect_label) %>%
+  mutate(effect_label = if (n() > 1L) paste0(effect_label, " (", row_number(), " of ", n(), ")") else effect_label) %>%
   ungroup()
 stopifnot(!anyNA(my_data$citation), n_distinct(my_data$citation) == n_distinct(my_data$id),
   nrow(distinct(my_data, study_name, articlestudy)) == n_distinct(my_data$articlestudy),
@@ -56,7 +62,7 @@ stopifnot(!anyNA(my_data$citation), n_distinct(my_data$citation) == n_distinct(m
 # The publication-bias analyses use Fisher's z (metaUI's rule for r-scale data).
 shiny_data <- prepare_data(my_data, article_label = "citation", study_label = "study_name", es_field = "r_adj",
   se = "se", pvalue = "p_value", sample_size = "n_teams", variance = "var_adj", filters = filters,
-  es_type = "COR", es_id = "effect_id", variance_scale = "r", fitting_scale = "r", direction = "positive")
+  es_type = "COR", es_id = "effect_id", es_label = "effect_label", variance_scale = "r", fitting_scale = "r", direction = "positive")
 
 # metaUI's default multilevel model is the paper's main analysis (SM2 - Analysis/2_main_meta.Rmd): metafor::rma.mv
 # with REML, random effects for studies and effects within studies, sampling errors within a study correlated

@@ -30,7 +30,7 @@
 
       sample_overview_main <- HTML("<h3>Sample breakdown</h3>")
       sample_table <- HTML("<h3>Effects and studies</h3>")
-      study_details_hint <- HTML("<p class='metaui-note'>Select <b>ref</b> beside a study or source to view and copy its full reference and, where included, its abstract.</p>")
+      study_details_hint <- HTML("<p class='metaui-note'>Point at a row and select <span class='metaui-ref-hint-icon' aria-hidden='true'><svg viewBox='0 0 16 16' fill='currentColor' focusable='false'><path d='M1.6 9.6C1.6 6.3 3.2 4.2 6.2 3.4l.5 1.2C5.1 5.2 4.4 6.1 4.3 7a2.6 2.6 0 1 1-2.7 2.6z'/><path d='M8.6 9.6c0-3.3 1.6-5.4 4.6-6.2l.5 1.2c-1.6.6-2.3 1.5-2.4 2.4a2.6 2.6 0 1 1-2.7 2.6z'/></svg></span><span class='sr-only'>the quote mark</span> to view and copy the full reference.</p>")
       sample_moderation_main <- HTML("<h3>Simple tests of moderation</h3>")
       sample_moderation_notes <- HTML("<p class='metaui-note'>One moderator at a time; correlations between moderators are ignored. Each moderator is added to the primary model where that is a multilevel metafor model, and otherwise to the random-effects multilevel model; tests and intervals are cluster-robust by study (CR2, with small-sample degrees of freedom), so they allow for dependent effects. The overall test uses the matching small-sample correction (HTZ) and compares the categories with at least two studies; with many categories that hold few studies it has little power. Categories with fewer than 4 small-sample degrees of freedom show no interval. In a selection where every study contributes one effect, the random-effects model with the Hartung-Knapp adjustment is used instead, as on the Summary. These are exploratory tests without adjustment for multiple testing: trying many moderators or selections makes some false positives likely. <i>k</i> = number of effects.</p>")
 
@@ -46,7 +46,7 @@
 
       zcurve_main <- HTML("<h4>Z-curve of effects</h4>")
 
-      diagnostics_main <- HTML("<h3>Distribution of effect sizes</h3><p class='metaui-note'>Dots mark effects more than 1.5 interquartile ranges (IQR) beyond the middle 50%. Hover over or tap a dot for full details; the list below the plot gives them all.</p>")
+      diagnostics_main <- HTML("<h3>Distribution of effect sizes</h3><p class='metaui-note'>Dots mark effects more than 1.5 interquartile ranges (IQR) beyond the middle 50%. Hover over a dot for a summary, or click or tap it to open full details below the plot; the list below gives them all.</p>")
       diagnostics_loo <- HTML("<h3>How much does the average change without one study?</h3><p class='metaui-note'>The average effect with each study left out in turn, largest change first.</p>")
       diagnostics_het <- HTML("<h3>Heterogeneity (REML multilevel model)</h3>")
 

@@ -28,10 +28,11 @@
   --metaui-mark-y: calc(var(--metaui-row) + .65rem);
 }
 
-/* Dark mode, for the default design only. It follows the visitor's system setting, and
-   data-theme="light" or "dark" on <html> forces either. An app_design() theme (app-design.css)
-   and the designer's preview (metaui-design/) keep their own colours. The server draws
-   plots in matching dark colours (metaui.js tells it the scheme). */
+/* Dark mode, for the default design (when app-design.css is absent). Designs that keep the
+   default light canvas supply their own matching dark tokens in app-design.css and set
+   data-metaui-dark="auto" on its <link>; custom canvas designs and the designer's preview
+   (metaui-design/) keep their own colours. The server draws plots in matching dark colours
+   (metaui.js tells it the scheme). */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]):not(:has(link[href$="app-design.css"], link[href^="metaui-design/"])) {
     color-scheme: dark;
@@ -135,7 +136,8 @@ input[type=checkbox] { accent-color: var(--metaui-accent); width: 15px; height: 
 .nav-tabs > li:not(.active) > a[aria-disabled="true"] { opacity: .55; cursor: progress; pointer-events: none; }
 .well:has(#go[aria-busy="true"]) .shiny-input-container { opacity: .6; }
 /* Greyed native ticks would read as unselected: the preview's checked boxes keep their fill. */
-input[type=checkbox][disabled]:checked { appearance: none; margin-top: 3px; border-radius: 2px; background: var(--metaui-accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='white' stroke-width='2'/%3E%3C/svg%3E") center / 100% no-repeat; }
+input[type=checkbox][disabled]:checked { appearance: none; position: relative; margin-top: 3px; border-radius: 2px; background: var(--metaui-accent); }
+input[type=checkbox][disabled]:checked::after { content: ''; position: absolute; inset: 0; background: var(--metaui-button); -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='black' stroke-width='2'/%3E%3C/svg%3E") center / 100% no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='black' stroke-width='2'/%3E%3C/svg%3E") center / 100% no-repeat; }
 .metaui-no-missing { display: none; }
 /* Sliders: a track, two handles and the chosen values */
 .well .irs { margin: 0 8px; }
@@ -297,6 +299,7 @@ html.shiny-busy #primary_estimate:empty::before { content: "Fitting the models\2
 .metaui-primary p.metaui-primary-label { max-width: 110ch; }
 .metaui-primary-value { font-family: var(--metaui-serif); font-size: 1.875rem; font-weight: 400; line-height: 1.3; font-variant-numeric: lining-nums tabular-nums; }
 .metaui-primary-value b { font-weight: 700; }
+.metaui-ci-nowrap { white-space: nowrap; }
 /* The sentence leads the tab; its section heading would only compete with it. */
 .tab-pane h3:has(+ .shiny-html-output .metaui-primary-value) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .metaui-primary:has(.metaui-primary-value) { margin-top: 16px; }
@@ -428,7 +431,7 @@ body .dataTables_wrapper .dataTables_paginate .paginate_button + .paginate_butto
 /* A choice of view: a label, then one pressed option (metaUI_switch in helpers.R). */
 .metaui-switch { display: inline-flex; align-items: center; flex-wrap: wrap; margin-right: 14px; }
 .metaui-switch-label { margin-right: 8px; color: var(--metaui-slate); font-size: .875rem; }
-.metaui-switch button { padding: 3px 10px; border: 1px solid var(--metaui-slate); border-radius: 0; background: var(--metaui-background); color: var(--metaui-ink); font-size: .875rem; line-height: 1.35; cursor: pointer; }
+.metaui-switch button { padding: 3px 10px; border: 1px solid var(--metaui-slate); border-radius: 0; background: var(--metaui-background); color: var(--metaui-ink); font-family: inherit; font-size: .875rem; line-height: 1.35; cursor: pointer; }
 .metaui-switch button + button { border-left: 0; }
 .metaui-switch-label + button { border-radius: 4px 0 0 4px; }
 .metaui-switch button:last-child { border-radius: 0 4px 4px 0; }
@@ -629,10 +632,20 @@ body table.dataTable thead th:last-child { padding-right: 14px !important; }
 .metaui-notes b { font-weight: 600; }
 
 /* Study and source reference popover in the Sample table (author-supplied; see fetch_study_metadata()) */
-.metaui-ref-toggle { display: inline-flex; align-items: center; margin-left: 6px; padding: 1px 6px; border: 1px solid var(--metaui-rule); border-radius: 3px; background: var(--metaui-surface); color: var(--metaui-accent); font-size: .75rem; font-weight: 500; line-height: 1.35; vertical-align: 1px; cursor: pointer; }
-.metaui-ref-label::after { content: 'ref'; }
-.metaui-ref-toggle:hover, .metaui-ref-toggle[aria-expanded="true"] { background: var(--metaui-tint); border-color: var(--metaui-accent); text-decoration: none; }
-.metaui-ref-toggle:focus-visible { outline: 2px solid var(--metaui-accent); outline-offset: 2px; }
+.metaui-ref-hint-icon { display: inline-block; width: 14px; height: 14px; color: var(--metaui-slate); vertical-align: -2px; }
+.metaui-ref-hint-icon svg { display: block; width: 100%; height: 100%; }
+.metaui-ref-break { white-space: normal; overflow-wrap: anywhere; }
+.metaui-ref-nw { white-space: nowrap; overflow-wrap: normal; }
+.metaui-ref-toggle { appearance: none; position: relative; display: inline-flex; align-items: center; justify-content: center; height: 1.3em; margin: 0 0 0 4px; padding: 0 3px; border: 0; border-radius: var(--metaui-radius, 3px); background: none; font: inherit; font-weight: 400; color: var(--metaui-bars); vertical-align: top; cursor: pointer; transition: color .1s, background-color .1s; }
+.metaui-ref-toggle::after { content: ""; position: absolute; left: 50%; top: 50%; width: 100%; height: 100%; min-width: 24px; min-height: 24px; transform: translate(-50%, -50%); }
+.metaui-ref-toggle svg { display: block; width: 14px; height: 14px; }
+@media (hover: none) { .metaui-ref-toggle { color: var(--metaui-slate); } }
+@media (hover: hover) {
+  tr:hover .metaui-ref-toggle { color: var(--metaui-accent); }
+  tr .metaui-ref-toggle:hover, .metaui-ref-toggle:hover { color: var(--metaui-accent); background: var(--metaui-tint); text-decoration: none; }
+}
+.metaui-ref-toggle:focus-visible { color: var(--metaui-accent); outline: 2px solid var(--metaui-accent); outline-offset: 0; }
+.metaui-ref-toggle[aria-expanded="true"] { color: var(--metaui-accent); background: var(--metaui-tint); text-decoration: none; }
 .metaui-popover { position: absolute; z-index: 1050; width: max-content; max-width: min(540px, calc(100vw - 24px)); max-height: 70vh; overflow-y: auto; background: var(--metaui-panel); color: var(--metaui-ink); border: 1px solid var(--metaui-rule); border-radius: var(--metaui-radius); box-shadow: 0 8px 24px rgba(26, 37, 48, .18); font-size: .9375rem; line-height: 1.5; }
 .metaui-popover[hidden] { display: none; }
 .metaui-popover-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--metaui-rule); background: var(--metaui-surface); }
@@ -828,7 +841,7 @@ a:focus-visible, .btn:focus-visible, summary:focus-visible, .nav-tabs > li > a:f
   .dataTables_wrapper .dataTables_paginate { display: flex; flex-wrap: wrap; gap: 4px; padding-top: 4px; }
   .dataTables_wrapper .dataTables_paginate .paginate_button { margin: 2px 0 2px 4px; padding: 6px 10px; }
 }
-@media (prefers-reduced-motion: reduce) { .btn, .metaui-help > summary::before, .metaui-selection-details > summary::before { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .btn, .metaui-help > summary::before, .metaui-selection-details > summary::before, .metaui-ref-toggle { transition: none; } }
 
 /* Tabs not yet drawn for this selection: laid out off-screen while they render in the
    background, and covered by one message if the visitor opens them before they are ready. */
@@ -883,9 +896,9 @@ table.metaui-forest tr.metaui-found > td:first-child { box-shadow: inset 3px 0 0
 /* Author notes: only metaUI::preview_app() renders them. A colour of their own keeps them apart from the app. */
 :root { --metaui-author: #5b3fa0; --metaui-author-bg: #f4f0fb; --metaui-author-ink: #231b33; }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]):not(:has(link[href$="app-design.css"], link[href^="metaui-design/"])) { --metaui-author: #c7b6f2; --metaui-author-bg: #241f33; --metaui-author-ink: #ece6fa; }
+  :root:not([data-theme="light"]):not(:has(link[href$="app-design.css"]:not([data-metaui-dark="auto"]), link[href^="metaui-design/"])) { --metaui-author: #c7b6f2; --metaui-author-bg: #241f33; --metaui-author-ink: #ece6fa; }
 }
-:root[data-theme="dark"]:not(:has(link[href$="app-design.css"], link[href^="metaui-design/"])) { --metaui-author: #c7b6f2; --metaui-author-bg: #241f33; --metaui-author-ink: #ece6fa; }
+:root[data-theme="dark"]:not(:has(link[href$="app-design.css"]:not([data-metaui-dark="auto"]), link[href^="metaui-design/"])) { --metaui-author: #c7b6f2; --metaui-author-bg: #241f33; --metaui-author-ink: #ece6fa; }
 .metaui-author-panel, .metaui-author-note { border: 1px dashed var(--metaui-author); border-radius: var(--metaui-radius); background: var(--metaui-author-bg); color: var(--metaui-author-ink); }
 .metaui-author-panel { margin: 0 0 1rem; padding: .5rem .85rem; font-size: .9375rem; }
 .metaui-author-panel > summary { color: var(--metaui-author); font-weight: 600; cursor: pointer; }
@@ -905,15 +918,22 @@ body.metaui-show-edit .metaui-author-tag { display: block; margin: .2rem 0 .4rem
 .metaui-header > .metaui-author-note, .metaui-header > .metaui-author-tag { grid-column: 1 / -1; }
 .metaui-sidebar .metaui-author-note, .well .metaui-author-note { font-size: .8125rem; }
 
-/* Outlier diagnostics: rich hover/tap/keyboard details popover */
-.metaui-outlier-popover { position: absolute; z-index: 1060; width: max-content; max-width: min(460px, calc(100vw - 24px)); max-height: 70vh; overflow-y: auto; background: var(--metaui-panel); color: var(--metaui-ink); border: 1px solid var(--metaui-rule); border-radius: var(--metaui-radius); box-shadow: 0 8px 24px rgba(26, 37, 48, .2); font-size: .875rem; line-height: 1.45; }
-.metaui-outlier-popover[hidden] { display: none; }
-.metaui-outlier-pop-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 11px; border-bottom: 1px solid var(--metaui-rule); background: var(--metaui-surface); }
-.metaui-outlier-pop-title { font-weight: 600; color: var(--metaui-ink); overflow-wrap: anywhere; }
-.metaui-outlier-pop-close { border: 0; padding: 0 5px; background: none; color: var(--metaui-slate); font-size: 1.2rem; line-height: 1; cursor: pointer; border-radius: var(--metaui-radius); }
-.metaui-outlier-pop-close:hover { color: var(--metaui-ink); background: var(--metaui-rule); }
-.metaui-outlier-pop-close:focus-visible { outline: 2px solid var(--metaui-accent); outline-offset: 1px; }
-.metaui-outlier-pop-body { padding: 9px 11px 8px; }
+/* Outlier diagnostics: compact pointer-events:none hover tooltip + docked details panel below the plot */
+.metaui-outlier-tooltip { position: fixed; z-index: 1060; pointer-events: none; width: max-content; max-width: min(290px, calc(100vw - 20px)); padding: 7px 10px; background: var(--metaui-panel); color: var(--metaui-ink); border: 1px solid var(--metaui-rule); border-radius: var(--metaui-radius); box-shadow: 0 4px 14px rgba(26, 37, 48, .18); font-size: .8125rem; line-height: 1.35; }
+.metaui-outlier-tooltip[hidden] { display: none; }
+.metaui-outlier-tip-study { font-weight: 600; color: var(--metaui-ink); overflow-wrap: anywhere; }
+.metaui-outlier-tip-effect { color: var(--metaui-slate); font-size: .78rem; margin-top: 1px; overflow-wrap: anywhere; }
+.metaui-outlier-tip-stat { margin-top: 3px; font-variant-numeric: lining-nums tabular-nums; }
+.metaui-outlier-tip-hint { margin-top: 3px; font-size: .75rem; color: var(--metaui-slate); }
+
+.metaui-outlier-panel { margin: 10px 0 14px; max-width: min(760px, 100%); background: var(--metaui-panel); color: var(--metaui-ink); border: 1px solid var(--metaui-rule); border-left: 3px solid var(--metaui-accent); border-radius: var(--metaui-radius); font-size: .875rem; line-height: 1.45; }
+.metaui-outlier-panel[hidden] { display: none; }
+.metaui-outlier-panel-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--metaui-rule); background: var(--metaui-surface); }
+.metaui-outlier-panel-title { font-weight: 600; color: var(--metaui-ink); overflow-wrap: anywhere; }
+.metaui-outlier-panel-close { border: 0; padding: 2px 7px; background: none; color: var(--metaui-slate); font-size: 1.25rem; line-height: 1; cursor: pointer; border-radius: var(--metaui-radius); }
+.metaui-outlier-panel-close:hover { color: var(--metaui-ink); background: var(--metaui-rule); }
+.metaui-outlier-panel-close:focus-visible { outline: 2px solid var(--metaui-accent); outline-offset: 1px; }
+.metaui-outlier-panel-body { padding: 10px 12px; }
 .metaui-outlier-ref { margin: 0 0 8px; padding-bottom: 7px; border-bottom: 1px solid var(--metaui-rule); overflow-wrap: anywhere; }
 .metaui-outlier-dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 12px; margin: 0; }
 .metaui-outlier-dl dt { font-weight: 600; color: var(--metaui-slate); white-space: nowrap; }
@@ -922,9 +942,10 @@ body.metaui-show-edit .metaui-author-tag { display: block; margin: .2rem 0 .4rem
 .metaui-outlier-detail-btn { padding: 1px 7px; border: 1px solid var(--metaui-rule); border-radius: 3px; background: var(--metaui-surface); color: var(--metaui-accent); font-size: .8125rem; cursor: pointer; }
 .metaui-outlier-detail-btn:hover, .metaui-outlier-detail-btn[aria-expanded="true"] { background: var(--metaui-tint); border-color: var(--metaui-accent); }
 .metaui-outlier-detail-btn:focus-visible { outline: 2px solid var(--metaui-accent); outline-offset: 2px; }
-/* Visually hidden until a keyboard user tabs into the outlier points region. */
+/* Visually hidden until a keyboard user tabs into the outlier points region; overlays without shifting content below. */
+#outlier_list { position: relative; }
 .metaui-outlier-kbd { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
-.metaui-outlier-kbd:focus-within { position: static; width: auto; height: auto; margin: 4px 0 8px; padding: 6px 8px; overflow: visible; clip-path: none; white-space: normal; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; background: var(--metaui-surface); border: 1px solid var(--metaui-rule); border-radius: var(--metaui-radius); }
+.metaui-outlier-kbd:focus-within { position: absolute; left: 0; right: 0; bottom: 100%; z-index: 20; width: auto; height: auto; margin: 0 0 4px; padding: 6px 8px; overflow: visible; clip-path: none; white-space: normal; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; background: var(--metaui-surface); border: 1px solid var(--metaui-rule); border-radius: var(--metaui-radius); box-shadow: 0 4px 12px rgba(26, 37, 48, .12); }
 .metaui-outlier-kbd-label { font-size: .8125rem; color: var(--metaui-slate); font-weight: 600; }
 .metaui-outlier-kbd-btn { padding: 2px 8px; border: 1px solid var(--metaui-rule); border-radius: 3px; background: var(--metaui-background); color: var(--metaui-ink); font-size: .8125rem; cursor: pointer; }
 .metaui-outlier-kbd-btn:focus-visible { outline: 2px solid var(--metaui-accent); outline-offset: 1px; background: var(--metaui-tint); }

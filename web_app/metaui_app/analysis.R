@@ -980,14 +980,20 @@ metaUI_forest_html <- function(rows, axis_title, studies = NULL, details = NULL,
   page <- suppressWarnings(as.integer(page))
   page <- if (length(page) == 1L && !is.na(page)) max(1L, min(page, pages)) else 1L
   from <- (page - 1L) * page_size + 1L; to <- min(page * page_size, length(shown))
+  author_lbl_attr <- attr(rows, "author_es_label")
   study_rows <- vapply(shown[seq(from, length.out = max(0L, to - from + 1L))], function(s) {
     index <- starts[s]:ends[s]
     one <- function(i, label, class) paste0('<tr class="', class, '" data-es="', effects$es[i], '"><td>', label, "</td>", values(effects[i, ]),
       '<td class="metaui-track-cell">', metaUI_track_row(scale, effects$es[i], effects$LCL[i], effects$UCL[i], size = size[i], ref = ref), "</td></tr>")
     name <- groups$values[s]
     mark <- if (identical(name, found)) " metaui-found" else ""
-    if (length(index) == 1L) return(one(index, esc(name), paste0("metaui-forest-single", mark)))
     labels <- substring(effects$label[index], nchar(name) + 3L)
+    if (length(index) == 1L) {
+      is_author <- if (is.logical(author_lbl_attr) && length(author_lbl_attr) == 1L && !is.na(author_lbl_attr)) author_lbl_attr else (nzchar(trimws(labels[1])) && !grepl("^[0-9]+$", trimws(labels[1])))
+      tag <- metaUI_forest_effect_tag(labels[1], effects$effect_id[index], is_author, multi_study = FALSE, capital = TRUE)
+      single_lbl <- if (nzchar(tag)) paste0(esc(name), ' <span class="metaui-forest-count">\u2014 ', esc(tag), "</span>") else esc(name)
+      return(one(index, single_lbl, paste0("metaui-forest-single", mark)))
+    }
     # Several effects: one combined row, which opens to show them (metaui.js).
     combined <- match(name, studies$study)
     head <- paste0('<button type="button" class="metaui-forest-toggle" aria-expanded="false">', esc(name), ' <span class="metaui-forest-count">\u00b7 ', length(index), "\u00a0effects</span></button>")
@@ -996,7 +1002,11 @@ metaUI_forest_html <- function(rows, axis_title, studies = NULL, details = NULL,
         metaUI_track_row(scale, studies$es[combined], studies$LCL[combined], studies$UCL[combined], size = study_size[combined], ref = ref, combined = TRUE), "</td></tr>"),
       paste(vapply(seq_along(index), function(j) {
         detail <- if (is.null(details)) "" else details[paste(effects$study[index[j]], effects$effect_id[index[j]])]
-        one(index[j], paste0("Effect ", esc(labels[j]), if (!is.na(detail) && nzchar(detail)) paste0(' <span class="metaui-forest-count">', esc(detail), "</span>")), "metaui-forest-effect metaui-forest-closed")
+        lbl_j <- trimws(labels[j])
+        is_author <- if (is.logical(author_lbl_attr) && length(author_lbl_attr) == 1L && !is.na(author_lbl_attr)) author_lbl_attr else (nzchar(lbl_j) && !grepl("^[0-9]+$", lbl_j))
+        eff_txt <- metaUI_forest_effect_tag(lbl_j, effects$effect_id[index[j]], is_author, multi_study = TRUE, capital = TRUE)
+        if (!nzchar(eff_txt)) eff_txt <- paste("Effect", j)
+        one(index[j], paste0(esc(eff_txt), if (!is.na(detail) && nzchar(detail)) paste0(' <span class="metaui-forest-count">', esc(detail), "</span>")), "metaui-forest-effect metaui-forest-closed")
       }, character(1)), collapse = ""))
   }, character(1))
   # A menu of pages goes straight to any page; the count says which studies it holds.
@@ -1418,6 +1428,40 @@ metaUI_fit_cache <- function(max_entries = 3L, limit = 3L, seed = NULL) {
     match <- which(vapply(entries, function(x) identical(x$key, key), logical(1)))
     if (length(match) > 0L) entries[[match[1]]]$value else NULL
   }
+  attr(cached, "peek_model") <- function(df, model_spec, correlation = .6, aggregation = "unweighted") {
+    target <- as.list(model_spec)
+    for (entry in entries) {
+      if (!identical(entry$key$data, df) ||
+          !identical(entry$key$correlation, correlation) ||
+          !identical(entry$key$aggregation, aggregation)) next
+      em <- entry$key$models
+      if (!is.data.frame(em) || !nrow(em)) next
+      idx <- which(vapply(seq_len(nrow(em)), function(k) {
+        identical(as.list(em[k, , drop = FALSE]), target)
+      }, logical(1)))
+      if (length(idx) > 0L) {
+        k <- idx[1]
+        val <- entry$value
+        if (!is.null(val$table) && nrow(val$table) >= k) {
+          return(list(
+            row = val$table[k, , drop = FALSE],
+            fit = val$fits[[k]],
+            component = val$components[[k]],
+            loo = val$loo[[k]]
+          ))
+        }
+      }
+    }
+    NULL
+  }
+  attr(cached, "put") <- function(df, models, correlation = .6, aggregation = "unweighted", value) {
+    if (max_entries <= 0L) return(invisible(FALSE))
+    key <- list(data = df, models = models, correlation = correlation, aggregation = aggregation)
+    match <- which(vapply(entries, function(x) identical(x$key, key), logical(1)))
+    if (length(match) > 0L) entries <<- entries[-match]
+    entries <<- utils::head(c(list(list(key = key, value = value)), entries), max_entries)
+    invisible(TRUE)
+  }
   cached
 }
 
@@ -1600,7 +1644,8 @@ metaUI_model_reason <- function(spec, df) {
   NULL
 }
 
-metaUI_fit_models <- function(df, models, correlation = .6, aggregation = "unweighted", prediction_level = 95, progress = NULL) {
+# Shared data preparation for fitting a set of models (either all at once or incrementally).
+metaUI_fit_prepare <- function(df, correlation = .6, aggregation = "unweighted") {
   metaUI_validate_prepared(df)
   if (!nrow(df)) stop("No eligible rows remain after filtering.")
   df_agg <- metaUI_aggregate(df, correlation, aggregation)
@@ -1611,129 +1656,161 @@ metaUI_fit_models <- function(df, models, correlation = .6, aggregation = "unwei
   validation <- attr(df, "metaUI_validation")
   if (is.null(available_rows)) available_rows <- if (is.null(validation)) nrow(df) else validation$retained_rows
   preparation_excluded <- if (is.null(validation)) NA_integer_ else nrow(validation$exclusions)
-  fits <- vector("list", nrow(models))
-  # Variance components of any model with the default random structure (a CHE model, say), so that
-  # heterogeneity can come from the primary model without keeping its whole fit.
-  components <- vector("list", nrow(models))
-  # What leaving out each study needs (metaUI_loo_blocks), kept for metafor models; a few milliseconds.
-  loo <- vector("list", nrow(models))
-  rows <- lapply(seq_len(nrow(models)), function(i) {
-    spec <- models[i, , drop = FALSE]
-    if (is.function(progress)) progress(i, nrow(models), spec$name)
-    bias <- metaUI_model_role(spec, NA_character_) %in% metaUI_bias_roles
-    x <- if (bias) { if (isTRUE(spec$aggregated)) bias_agg else bias_df } else if (isTRUE(spec$aggregated)) df_agg else df
-    reason <- if (nrow(x)) metaUI_model_reason(spec, x) else "No eligible rows: correlations of -1 or 1 have no Fisher z"
-    bayesian <- grepl("^metaUI_bayesian_fit\\(", spec$code)
-    if (bayesian && nrow(x) < 2L) reason <- "Bayesian analysis requires at least two studies"
-    warnings <- character()
-    elapsed <- 0
-    result <- c(es = NA_real_, LCL = NA_real_, UCL = NA_real_, k = NA_real_)
-    status <- "unsupported"
-    reflected <- FALSE
-    prediction <- c(NA_real_, NA_real_)
-    interval90 <- c(NA_real_, NA_real_)
-    se <- NA_real_ # of the estimate, on the fitting scale, where the fit reports one
-    tau <- NA_real_ # SD of true effects (all random-effect variances), intercept-only models
-    role <- metaUI_model_role(spec, NA_character_)
-    pet_p <- NA_real_
-    trimfill_away <- NA
-    trimfill_imputed <- NA_integer_
-    if (is.null(reason)) {
-      started <- proc.time()[["elapsed"]]
-      reason <- tryCatch({
-        env <- new.env(parent = environment(metaUI_fit_models))
-        env$df <- x
-        attr(env$df, "metaUI_correlation") <- correlation
-        # Reflect the inputs only for explicitly directional, right-sided models.
-        reflected <- metaUI_model_role(spec) %in% c("P-uniform star", "Hedges-Vevea Selection Model") && x$metaUI__direction[1] == "negative"
-        if (reflected) env$df$metaUI__effect_size <- -env$df$metaUI__effect_size
-        env$mod <- withCallingHandlers(eval(parse(text = spec$code), env), warning = function(w) {
-          warnings <<- c(warnings, conditionMessage(w)); invokeRestart("muffleWarning")
-        })
-        candidate <- vapply(c("es", "LCL", "UCL", "k"), function(field) {
-          value <- if (is.na(spec[[field]])) NA_real_ else as.numeric(eval(parse(text = spec[[field]]), env))
-          if (length(value) != 1L) stop("Model extraction must return one value per field")
-          value
-        }, numeric(1))
-        if (any(!is.finite(candidate[c("es", "k")])) || any(is.infinite(candidate[c("LCL", "UCL")])) ) stop("Nonfinite estimate, interval, or count")
-        for (field in c("LCL", "UCL")) if (is.na(candidate[field]) && !is.na(spec[[field]]) && spec[[field]] != "NA") stop("Missing model interval")
-        result <- candidate
-        if (reflected) result[c("es", "LCL", "UCL")] <- c(-result["es"], -result["UCL"], -result["LCL"])
-        # The 90% interval serves only the equivalence assessment; without one, that model is not assessed there.
-        fields90 <- intersect(c("LCL90", "UCL90"), names(spec))
-        if (length(fields90) == 2L && !anyNA(unlist(spec[fields90]))) interval90 <- tryCatch({
-          value <- suppressWarnings(vapply(fields90, function(field) as.numeric(eval(parse(text = spec[[field]]), env))[1], numeric(1)))
-          if (any(!is.finite(value)) || value[1] > value[2]) c(NA_real_, NA_real_) else if (reflected) -rev(unname(value)) else unname(value)
-        }, error = function(e) c(NA_real_, NA_real_))
-        status <- "ok"
-        # PET's test of its intercept decides the conditional PET-PEESE estimate (Stanley, 2017):
-        # one-sided in the expected direction, two-sided without one.
-        if (identical(role, "Precision Effect Test") && inherits(env$mod, "lm")) {
-          t_value <- summary(env$mod)$coefficients[1, "t value"]
-          pet_p <- switch(x$metaUI__direction[1], positive = stats::pt(t_value, env$mod$df.residual, lower.tail = FALSE),
-            negative = stats::pt(t_value, env$mod$df.residual), 2 * stats::pt(-abs(t_value), env$mod$df.residual))
-        }
-        # Filling can move the estimate away from zero, when smaller studies show weaker effects.
-        if (identical(role, "Trim-and-fill") && !is.null(env$mod$unfilled))
-          trimfill_away <- env$mod$k0 > 0L && abs(as.numeric(env$mod$b)) > abs(env$mod$unfilled)
-        if (identical(role, "Trim-and-fill") && is.numeric(env$mod$k0)) trimfill_imputed <- env$mod$k0
-        # NaN standard errors mean the fit sits where its curvature is invalid (a variance at its
-        # boundary, say): its estimate and interval are not trustworthy. Downloads keep them, marked.
-        if (any(grepl("NaNs produced", warnings, fixed = TRUE))) {
-          status <- "failed"
-          stop("Unreliable fit: some standard errors could not be computed (NaNs produced). Do not interpret its estimate or interval.")
-        }
-        # Where true effects are expected to lie: the prediction interval of intercept-only metafor models.
-        if (inherits(env$mod, "rma") && is.null(env$mod$formula.mods) && NCOL(env$mod$X) == 1L) {
-          pred <- tryCatch(suppressWarnings(stats::predict(env$mod, level = prediction_level)), error = function(e) NULL)
-          if (!is.null(pred$pi.lb) && all(is.finite(c(pred$pi.lb, pred$pi.ub)))) prediction <- if (reflected) -c(pred$pi.ub, pred$pi.lb) else c(pred$pi.lb, pred$pi.ub)
-          tau <- sqrt(sum(if (inherits(env$mod, "rma.mv")) env$mod$sigma2 else env$mod$tau2))
-        }
-        se <- tryCatch(as.numeric(if (inherits(env$mod, "rma")) env$mod$se else if (inherits(env$mod, "robu")) env$mod$reg_table$SE else NA)[1], error = function(e) NA_real_)
-        if (inherits(env$mod, "robu") && NROW(env$mod$reg_table) == 1L) tau <- tryCatch(sqrt(as.numeric(env$mod$mod_info$tau.sq)[1]), error = function(e) NA_real_)
-        if (bayesian || (!spec$aggregated && !reflected && spec$code %in% metaUI_summary_codes)) fits[[i]] <<- env$mod
-        if (!spec$aggregated && !reflected && inherits(env$mod, "rma.mv") && identical(unname(env$mod$s.names), c("metaUI__study_id", "metaUI__study_id/metaUI__effect_id")))
-          components[[i]] <<- list(sigma2 = env$mod$sigma2, QE = env$mod$QE, QEp = env$mod$QEp,
-            typical = if (NROW(env$mod$V) == nrow(x)) metaUI_typical_variance(env$mod$V, x$metaUI__study_id))
-        if (!spec$aggregated && identical(spec$code, metaUI_code_random) && inherits(env$mod, "rma.uni"))
-          components[[i]] <<- list(sigma2 = env$mod$tau2, QE = env$mod$QE, QEp = env$mod$QEp)
-        if (!reflected && inherits(env$mod, c("rma.uni", "rma.mv"))) loo[[i]] <<- tryCatch(metaUI_loo_blocks(env$mod, x, result[c("es", "LCL", "UCL")]),
-          error = function(e) list(reason = conditionMessage(e)))
-        ""
-      }, error = function(e) { status <<- "failed"; conditionMessage(e) })
-      elapsed <- proc.time()[["elapsed"]] - started
-    }
-    row <- data.frame(Model = spec$name, es = result["es"], LCL = result["LCL"], UCL = result["UCL"],
-                      k = result["k"], status = status, reason = reason,
-                      warnings = paste(unique(warnings), collapse = "; "),
-                      filtered_rows = max(0L, available_rows - nrow(df)), preparation_excluded_rows = preparation_excluded,
-                      input_rows = nrow(df), analysis_rows = nrow(x),
-                      collapsed_rows = nrow(if (bias) bias_df else df) - nrow(x), bias_excluded_rows = if (bias) nrow(df) - nrow(bias_df) else 0L,
-                      aggregated = spec$aggregated,
-                      fit_seconds = elapsed, reflected = reflected, row.names = NULL)
-    row$interval_type <- if (bayesian) "95% central credible interval (prior-dependent)" else
-      if (!is.null(spec[["interval_type"]]) && !is.na(spec[["interval_type"]])) as.character(spec[["interval_type"]]) else
-      if (is.na(metaUI_model_role(spec, NA_character_))) "Author-defined interval (type and coverage unknown)" else
-      "Confidence interval (coverage model-dependent)"
-    row$pet_intercept_p <- pet_p
-    row$trimfill_away_from_zero <- trimfill_away
-    row$trimfill_imputed <- trimfill_imputed
-    row$k_unit <- metaUI_count_unit(row)
-    row$role <- role
-    row$PI_LCL <- prediction[1]; row$PI_UCL <- prediction[2]
-    row$LCL90 <- interval90[1]; row$UCL90 <- interval90[2]
-    row$fit_es <- row$es; row$fit_LCL <- row$LCL; row$fit_UCL <- row$UCL
-    row$fit_se <- if (status == "ok") se else NA_real_
-    row$fit_PI_LCL <- row$PI_LCL; row$fit_PI_UCL <- row$PI_UCL
-    row$tau <- if (status == "ok") tau else NA_real_
-    shown <- c("es", "LCL", "UCL", "PI_LCL", "PI_UCL", "LCL90", "UCL90")
-    row[shown] <- lapply(row[shown], metaUI_show, x)
-    row
-  })
-  table <- dplyr::bind_rows(rows)
+  list(df = df, df_agg = df_agg, bias_df = bias_df, bias_agg = bias_agg,
+    available_rows = available_rows, preparation_excluded = preparation_excluded)
+}
+
+# Fit a single model specification row against prepared context `ctx`.
+metaUI_fit_one_model <- function(spec, ctx, correlation = .6, prediction_level = 95,
+                                 parent_env = environment(metaUI_fit_models)) {
+  df <- ctx$df
+  df_agg <- ctx$df_agg
+  bias_df <- ctx$bias_df
+  bias_agg <- ctx$bias_agg
+  available_rows <- ctx$available_rows
+  preparation_excluded <- ctx$preparation_excluded
+  bias <- metaUI_model_role(spec, NA_character_) %in% metaUI_bias_roles
+  x <- if (bias) { if (isTRUE(spec$aggregated)) bias_agg else bias_df } else if (isTRUE(spec$aggregated)) df_agg else df
+  reason <- if (nrow(x)) metaUI_model_reason(spec, x) else "No eligible rows: correlations of -1 or 1 have no Fisher z"
+  bayesian <- grepl("^metaUI_bayesian_fit\\(", spec$code)
+  if (bayesian && nrow(x) < 2L) reason <- "Bayesian analysis requires at least two studies"
+  warnings <- character()
+  elapsed <- 0
+  result <- c(es = NA_real_, LCL = NA_real_, UCL = NA_real_, k = NA_real_)
+  status <- "unsupported"
+  reflected <- FALSE
+  prediction <- c(NA_real_, NA_real_)
+  interval90 <- c(NA_real_, NA_real_)
+  se <- NA_real_ # of the estimate, on the fitting scale, where the fit reports one
+  tau <- NA_real_ # SD of true effects (all random-effect variances), intercept-only models
+  role <- metaUI_model_role(spec, NA_character_)
+  pet_p <- NA_real_
+  trimfill_away <- NA
+  trimfill_imputed <- NA_integer_
+  fit_obj <- NULL
+  comp_obj <- NULL
+  loo_obj <- NULL
+  if (is.null(reason)) {
+    started <- proc.time()[["elapsed"]]
+    reason <- tryCatch({
+      env <- new.env(parent = parent_env)
+      env$df <- x
+      attr(env$df, "metaUI_correlation") <- correlation
+      # Reflect the inputs only for explicitly directional, right-sided models.
+      reflected <- metaUI_model_role(spec) %in% c("P-uniform star", "Hedges-Vevea Selection Model") && x$metaUI__direction[1] == "negative"
+      if (reflected) env$df$metaUI__effect_size <- -env$df$metaUI__effect_size
+      env$mod <- withCallingHandlers(eval(parse(text = spec$code), env), warning = function(w) {
+        warnings <<- c(warnings, conditionMessage(w)); invokeRestart("muffleWarning")
+      })
+      candidate <- vapply(c("es", "LCL", "UCL", "k"), function(field) {
+        value <- if (is.na(spec[[field]])) NA_real_ else as.numeric(eval(parse(text = spec[[field]]), env))
+        if (length(value) != 1L) stop("Model extraction must return one value per field")
+        value
+      }, numeric(1))
+      if (any(!is.finite(candidate[c("es", "k")])) || any(is.infinite(candidate[c("LCL", "UCL")]))) stop("Nonfinite estimate, interval, or count")
+      for (field in c("LCL", "UCL")) if (is.na(candidate[field]) && !is.na(spec[[field]]) && spec[[field]] != "NA") stop("Missing model interval")
+      result <- candidate
+      if (reflected) result[c("es", "LCL", "UCL")] <- c(-result["es"], -result["UCL"], -result["LCL"])
+      # The 90% interval serves only the equivalence assessment; without one, that model is not assessed there.
+      fields90 <- intersect(c("LCL90", "UCL90"), names(spec))
+      if (length(fields90) == 2L && !anyNA(unlist(spec[fields90]))) interval90 <- tryCatch({
+        value <- suppressWarnings(vapply(fields90, function(field) as.numeric(eval(parse(text = spec[[field]]), env))[1], numeric(1)))
+        if (any(!is.finite(value)) || value[1] > value[2]) c(NA_real_, NA_real_) else if (reflected) -rev(unname(value)) else unname(value)
+      }, error = function(e) c(NA_real_, NA_real_))
+      status <- "ok"
+      # PET's test of its intercept decides the conditional PET-PEESE estimate (Stanley, 2017):
+      # one-sided in the expected direction, two-sided without one.
+      if (identical(role, "Precision Effect Test") && inherits(env$mod, "lm")) {
+        t_value <- summary(env$mod)$coefficients[1, "t value"]
+        pet_p <- switch(x$metaUI__direction[1], positive = stats::pt(t_value, env$mod$df.residual, lower.tail = FALSE),
+          negative = stats::pt(t_value, env$mod$df.residual), 2 * stats::pt(-abs(t_value), env$mod$df.residual))
+      }
+      # Filling can move the estimate away from zero, when smaller studies show weaker effects.
+      if (identical(role, "Trim-and-fill") && !is.null(env$mod$unfilled))
+        trimfill_away <- env$mod$k0 > 0L && abs(as.numeric(env$mod$b)) > abs(env$mod$unfilled)
+      if (identical(role, "Trim-and-fill") && is.numeric(env$mod$k0)) trimfill_imputed <- env$mod$k0
+      # NaN standard errors mean the fit sits where its curvature is invalid (a variance at its
+      # boundary, say): its estimate and interval are not trustworthy. Downloads keep them, marked.
+      if (any(grepl("NaNs produced", warnings, fixed = TRUE))) {
+        status <- "failed"
+        stop("Unreliable fit: some standard errors could not be computed (NaNs produced). Do not interpret its estimate or interval.")
+      }
+      # Where true effects are expected to lie: the prediction interval of intercept-only metafor models.
+      if (inherits(env$mod, "rma") && is.null(env$mod$formula.mods) && NCOL(env$mod$X) == 1L) {
+        pred <- tryCatch(suppressWarnings(stats::predict(env$mod, level = prediction_level)), error = function(e) NULL)
+        if (!is.null(pred$pi.lb) && all(is.finite(c(pred$pi.lb, pred$pi.ub)))) prediction <- if (reflected) -c(pred$pi.ub, pred$pi.lb) else c(pred$pi.lb, pred$pi.ub)
+        tau <- sqrt(sum(if (inherits(env$mod, "rma.mv")) env$mod$sigma2 else env$mod$tau2))
+      }
+      se <- tryCatch(as.numeric(if (inherits(env$mod, "rma")) env$mod$se else if (inherits(env$mod, "robu")) env$mod$reg_table$SE else NA)[1], error = function(e) NA_real_)
+      if (inherits(env$mod, "robu") && NROW(env$mod$reg_table) == 1L) tau <- tryCatch(sqrt(as.numeric(env$mod$mod_info$tau.sq)[1]), error = function(e) NA_real_)
+      if (bayesian || (!spec$aggregated && !reflected && spec$code %in% metaUI_summary_codes)) fit_obj <- env$mod
+      if (!spec$aggregated && !reflected && inherits(env$mod, "rma.mv") && identical(unname(env$mod$s.names), c("metaUI__study_id", "metaUI__study_id/metaUI__effect_id")))
+        comp_obj <- list(sigma2 = env$mod$sigma2, QE = env$mod$QE, QEp = env$mod$QEp,
+          typical = if (NROW(env$mod$V) == nrow(x)) metaUI_typical_variance(env$mod$V, x$metaUI__study_id))
+      if (!spec$aggregated && identical(spec$code, metaUI_code_random) && inherits(env$mod, "rma.uni"))
+        comp_obj <- list(sigma2 = env$mod$tau2, QE = env$mod$QE, QEp = env$mod$QEp)
+      if (!reflected && inherits(env$mod, c("rma.uni", "rma.mv"))) loo_obj <- tryCatch(metaUI_loo_blocks(env$mod, x, result[c("es", "LCL", "UCL")]),
+        error = function(e) list(reason = conditionMessage(e)))
+      ""
+    }, error = function(e) { status <<- "failed"; conditionMessage(e) })
+    elapsed <- proc.time()[["elapsed"]] - started
+  }
+  row <- data.frame(Model = spec$name, es = result["es"], LCL = result["LCL"], UCL = result["UCL"],
+                    k = result["k"], status = status, reason = reason,
+                    warnings = paste(unique(warnings), collapse = "; "),
+                    filtered_rows = max(0L, available_rows - nrow(df)), preparation_excluded_rows = preparation_excluded,
+                    input_rows = nrow(df), analysis_rows = nrow(x),
+                    collapsed_rows = nrow(if (bias) bias_df else df) - nrow(x), bias_excluded_rows = if (bias) nrow(df) - nrow(bias_df) else 0L,
+                    aggregated = spec$aggregated,
+                    fit_seconds = elapsed, reflected = reflected, row.names = NULL)
+  row$interval_type <- if (bayesian) "95% central credible interval (prior-dependent)" else
+    if (!is.null(spec[["interval_type"]]) && !is.na(spec[["interval_type"]])) as.character(spec[["interval_type"]]) else
+    if (is.na(metaUI_model_role(spec, NA_character_))) "Author-defined interval (type and coverage unknown)" else
+    "Confidence interval (coverage model-dependent)"
+  row$pet_intercept_p <- pet_p
+  row$trimfill_away_from_zero <- trimfill_away
+  row$trimfill_imputed <- trimfill_imputed
+  row$k_unit <- metaUI_count_unit(row)
+  row$role <- role
+  row$PI_LCL <- prediction[1]; row$PI_UCL <- prediction[2]
+  row$LCL90 <- interval90[1]; row$UCL90 <- interval90[2]
+  row$fit_es <- row$es; row$fit_LCL <- row$LCL; row$fit_UCL <- row$UCL
+  row$fit_se <- if (status == "ok") se else NA_real_
+  row$fit_PI_LCL <- row$PI_LCL; row$fit_PI_UCL <- row$PI_UCL
+  row$tau <- if (status == "ok") tau else NA_real_
+  shown <- c("es", "LCL", "UCL", "PI_LCL", "PI_UCL", "LCL90", "UCL90")
+  row[shown] <- lapply(row[shown], metaUI_show, x)
+  list(row = row, fit = fit_obj, component = comp_obj, loo = loo_obj)
+}
+
+# Assemble per-model parts produced by metaUI_fit_one_model() into the metaUI_fit_models() structure.
+metaUI_fit_assemble <- function(ctx, parts, models = NULL) {
+  table <- dplyr::bind_rows(lapply(parts, `[[`, "row"))
+  if (!"role" %in% names(table) && !is.null(models) && nrow(models) == nrow(table)) {
+    table$role <- vapply(seq_len(nrow(models)), function(i) metaUI_model_role(models[i, , drop = FALSE], NA_character_), character(1))
+  }
   table$pet_peese_selected <- metaUI_pet_peese(table)
   table$role <- NULL
-  list(df_agg = df_agg, bias_agg = bias_agg, table = table, fits = fits, components = components, loo = loo, fit_data = df)
+  list(
+    df_agg = ctx$df_agg,
+    bias_agg = ctx$bias_agg,
+    table = table,
+    fits = lapply(parts, `[[`, "fit"),
+    components = lapply(parts, `[[`, "component"),
+    loo = lapply(parts, `[[`, "loo"),
+    fit_data = ctx$df
+  )
+}
+
+metaUI_fit_models <- function(df, models, correlation = .6, aggregation = "unweighted", prediction_level = 95, progress = NULL) {
+  caller_env <- parent.env(environment())
+  ctx <- metaUI_fit_prepare(df, correlation, aggregation)
+  parts <- lapply(seq_len(nrow(models)), function(i) {
+    spec <- models[i, , drop = FALSE]
+    if (is.function(progress)) progress(i, nrow(models), spec$name)
+    metaUI_fit_one_model(spec, ctx, correlation, prediction_level, parent_env = caller_env)
+  })
+  metaUI_fit_assemble(ctx, parts, models)
 }
 
 # The conditional PET-PEESE estimate (Stanley & Doucouliagos, 2014): PEESE when PET's intercept
@@ -2001,9 +2078,11 @@ metaUI_validate_upload <- function(df, built) {
   if (any(repeated)) stop("Effect IDs must be unique within each study (repeated in ", metaUI_upload_rows(repeated), ").", call. = FALSE)
   if ("metaUI__es_label" %in% names(built)) {
     if (!"metaUI__es_label" %in% names(df)) df$metaUI__es_label <- NA
-    unlabelled <- is.na(df$metaUI__es_label) | trimws(as.character(df$metaUI__es_label)) == ""
-    if (any(unlabelled)) df$metaUI__es_label[unlabelled] <- if (is.numeric(df$metaUI__es_label))
-      stats::ave(seq_len(nrow(df)), as.character(df$metaUI__study_id), FUN = seq_along)[unlabelled] else as.character(df$metaUI__effect_id[unlabelled])
+    if (!metaUI_has_author_es_label(built)) {
+      unlabelled <- is.na(df$metaUI__es_label) | trimws(as.character(df$metaUI__es_label)) == ""
+      if (any(unlabelled)) df$metaUI__es_label[unlabelled] <- if (is.numeric(df$metaUI__es_label))
+        stats::ave(seq_len(nrow(df)), as.character(df$metaUI__study_id), FUN = seq_along)[unlabelled] else as.character(df$metaUI__effect_id[unlabelled])
+    }
   }
   number <- function(field, label, positive = FALSE) {
     x <- suppressWarnings(as.numeric(df[[field]]))
@@ -2051,6 +2130,7 @@ metaUI_validate_upload <- function(df, built) {
   if ("metaUI__N" %in% names(df)) { n <- suppressWarnings(as.numeric(df$metaUI__N)); n[!is.finite(n) | n <= 0] <- NA_real_; df$metaUI__N <- n }
   metaUI_validate_prepared(df)
   metaUI_validate_alternatives(df, specs)
+  attr(df, "metaUI_author_es_label") <- metaUI_has_author_es_label(built)
   if (length(specs)) {
     attr(df, "metaUI_alternatives") <- specs
     attr(df, "metaUI_input_scale") <- input_scale
@@ -2121,20 +2201,68 @@ metaUI_forest_studies <- function(aggregated) {
   out
 }
 
+# Whether `df` carries an author-mapped es_label (vs auto-numbered per-study row indices).
+metaUI_has_author_es_label <- function(df) {
+  if (is.null(df)) return(FALSE)
+  flag <- attr(df, "metaUI_author_es_label")
+  if (is.logical(flag) && length(flag) == 1L && !is.na(flag)) return(flag)
+  val_meta <- attr(df, "metaUI_validation")
+  if (!is.null(val_meta) && !is.null(val_meta$mapping) && "label" %in% names(val_meta$mapping)) {
+    return(!is.na(val_meta$mapping$label))
+  }
+  src <- attr(df, "metaUI_source_data")
+  if (!is.null(src) && !identical(src, df)) return(metaUI_has_author_es_label(src))
+  "metaUI__es_label" %in% names(df) && !is.numeric(df$metaUI__es_label)
+}
+
+# Shared unambiguous effect tag for forest HTML, CSV, and PDF/PNG renderers.
+metaUI_forest_effect_tag <- function(raw_lbl, effect_id, author_label = FALSE, multi_study = FALSE, capital = FALSE) {
+  raw_lbl <- if (is.null(raw_lbl) || is.na(raw_lbl)) "" else trimws(as.character(raw_lbl))
+  if (isTRUE(author_label) && nzchar(raw_lbl)) {
+    return(paste0("Effect: ", raw_lbl))
+  }
+  num_id <- if (!isTRUE(author_label) && nzchar(raw_lbl)) {
+    raw_lbl
+  } else if (!is.null(effect_id) && !is.na(effect_id) && nzchar(trimws(as.character(effect_id)))) {
+    trimws(as.character(effect_id))
+  } else ""
+  if (nzchar(num_id) && (isTRUE(multi_study) || (!isTRUE(author_label) && !identical(num_id, "1")))) {
+    return(paste0(if (isTRUE(capital)) "Effect " else "effect ", num_id))
+  }
+  ""
+}
+
 # Forest plot CSV rows: matches the interactive forest table by inserting a "Combined study" row
 # ahead of each multi-effect study's individual effects, followed by model summaries.
 metaUI_forest_csv_rows <- function(rows, studies = NULL) {
-  if (is.null(studies) || !nrow(studies)) return(rows)
   effects <- rows[rows$kind == "Selected effect", , drop = FALSE]
   summaries <- rows[rows$kind == "Model summary", , drop = FALSE]
   if (!nrow(effects)) return(rows)
   study_order <- unique(effects$study)
   group_id <- match(effects$study, study_order)
   counts <- tabulate(group_id, nbins = length(study_order))
+  author_lbl_attr <- attr(rows, "author_es_label")
+  sub_lbl <- trimws(substring(effects$label, nchar(effects$study) + 3L))
+  effects$label <- vapply(seq_len(nrow(effects)), function(i) {
+    is_author <- if (is.logical(author_lbl_attr) && length(author_lbl_attr) == 1L && !is.na(author_lbl_attr)) author_lbl_attr else (nzchar(sub_lbl[i]) && !grepl("^[0-9]+$", sub_lbl[i]))
+    tag <- metaUI_forest_effect_tag(sub_lbl[i], effects$effect_id[i], is_author, multi_study = counts[group_id[i]] > 1L, capital = FALSE)
+    if (nzchar(tag)) paste0(effects$study[i], " \u2014 ", tag) else effects$study[i]
+  }, character(1))
+  if (is.null(studies) || !nrow(studies)) {
+    out <- rbind(effects, summaries)
+    rownames(out) <- NULL
+    out$row <- rev(seq_len(nrow(out)))
+    return(out)
+  }
   multi <- which(counts > 1L)
   m <- match(study_order[multi], studies$study)
   keep <- !is.na(m)
-  if (!any(keep)) return(rows)
+  if (!any(keep)) {
+    out <- rbind(effects, summaries)
+    rownames(out) <- NULL
+    out$row <- rev(seq_len(nrow(out)))
+    return(out)
+  }
   multi <- multi[keep]; m <- m[keep]
   combined <- data.frame(label = study_order[multi], kind = "Combined study", study = study_order[multi],
     effect_id = NA_character_, fit_es = studies$fit_es[m], fit_LCL = studies$fit_LCL[m], fit_UCL = studies$fit_UCL[m],
@@ -2152,8 +2280,9 @@ metaUI_forest_rows <- function(df, estimates, models = NULL, primary = NULL) {
   study_num <- suppressWarnings(as.numeric(study_chr))
   study_num[!is.finite(study_num)] <- NA_real_
   df <- df[order(study_num, study_chr, suppressWarnings(as.numeric(as.character(df$metaUI__effect_id))), as.character(df$metaUI__effect_id)), , drop = FALSE]
-  label <- if ("metaUI__es_label" %in% names(df)) df$metaUI__es_label else df$metaUI__effect_id
-  rows <- data.frame(label = paste(df$metaUI__study_id, label, sep = ": "),
+  raw_es <- if ("metaUI__es_label" %in% names(df)) trimws(as.character(df$metaUI__es_label)) else rep("", nrow(df))
+  raw_es[is.na(raw_es)] <- ""
+  rows <- data.frame(label = paste(df$metaUI__study_id, raw_es, sep = ": "),
     kind = "Selected effect", study = as.character(df$metaUI__study_id),
     effect_id = as.character(df$metaUI__effect_id), fit_es = df$metaUI__effect_size,
     fit_LCL = df$metaUI__effect_size - stats::qnorm(.975) * df$metaUI__se,
@@ -2173,6 +2302,7 @@ metaUI_forest_rows <- function(df, estimates, models = NULL, primary = NULL) {
   rows$row <- rev(seq_len(nrow(rows)))
   # Kept apart from the columns, which are also the plot data download.
   if ("interval_type" %in% names(summaries)) attr(rows, "interval_types") <- stats::setNames(summaries$interval_type, summaries$Model)
+  attr(rows, "author_es_label") <- metaUI_has_author_es_label(df)
   rows
 }
 
@@ -2180,7 +2310,10 @@ metaUI_forest_rows <- function(df, estimates, models = NULL, primary = NULL) {
 metaUI_forest_subset <- function(rows, order) {
   effects <- rows[rows$kind == "Selected effect" & rows$study %in% order, , drop = FALSE]
   effects <- effects[order(match(effects$study, order), seq_len(nrow(effects))), , drop = FALSE]
-  rbind(effects, rows[rows$kind == "Model summary", , drop = FALSE])
+  out <- rbind(effects, rows[rows$kind == "Model summary", , drop = FALSE])
+  attr(out, "interval_types") <- attr(rows, "interval_types")
+  attr(out, "author_es_label") <- attr(rows, "author_es_label")
+  out
 }
 # Pages for the PDF download: whole studies, in the order on screen, up to per_page effects on a page
 # (a study with more effects has a page to itself).
@@ -2203,6 +2336,7 @@ metaUI_forest_chunks <- function(rows, order, per_page) {
 metaUI_forest_plot <- function(rows, scale, colours = metaUI_plot_colours(), label_width = NULL, top_axis = FALSE, family = colours$family, axis_title = NULL, capacity = NULL, limits = NULL, primary_model = NULL, primary_note = NULL) {
   # As on screen: model summaries first, and an effect is named by its study, with its number
   # only where the study has several.
+  author_lbl_attr <- attr(rows, "author_es_label")
   rows <- rbind(rows[rows$kind == "Model summary", , drop = FALSE], rows[rows$kind != "Model summary", , drop = FALSE])
   if (!is.null(primary_model) && !is.null(primary_note) && length(primary_note) == 1L && !is.na(primary_note) && nzchar(primary_note)) {
     hit <- rows$kind == "Model summary" & as.character(rows$label) == primary_model
@@ -2215,8 +2349,15 @@ metaUI_forest_plot <- function(rows, scale, colours = metaUI_plot_colours(), lab
   if (!is.null(rows$study)) {
     effect <- rows$kind == "Selected effect" & !is.na(rows$study)
     several <- rows$study %in% rows$study[effect][duplicated(rows$study[effect])]
-    rows$label[effect] <- ifelse(several[effect],
-      paste0(rows$study[effect], ", effect ", substring(rows$label[effect], nchar(rows$study[effect]) + 3L)), rows$study[effect])
+    idx_eff <- which(effect)
+    sub_lbl <- trimws(substring(rows$label[idx_eff], nchar(rows$study[idx_eff]) + 3L))
+    rows$label[idx_eff] <- vapply(seq_along(idx_eff), function(k) {
+      i <- idx_eff[k]
+      is_author <- if (is.logical(author_lbl_attr) && length(author_lbl_attr) == 1L && !is.na(author_lbl_attr)) author_lbl_attr else (nzchar(sub_lbl[k]) && !grepl("^[0-9]+$", sub_lbl[k]))
+      eff_id <- if ("effect_id" %in% names(rows)) rows$effect_id[i] else NA_character_
+      tag <- metaUI_forest_effect_tag(sub_lbl[k], eff_id, is_author, multi_study = several[i], capital = FALSE)
+      if (nzchar(tag)) paste0(rows$study[i], ", ", tag) else rows$study[i]
+    }, character(1))
   }
   # The estimate and its interval, as in the screen's columns.
   digits <- metaUI_digits(rows$LCL, rows$UCL)

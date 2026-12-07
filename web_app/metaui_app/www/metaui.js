@@ -174,15 +174,49 @@
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
+  var quoteIcon = '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M1.6 9.6C1.6 6.3 3.2 4.2 6.2 3.4l.5 1.2C5.1 5.2 4.4 6.1 4.3 7a2.6 2.6 0 1 1-2.7 2.6z"/><path d="M8.6 9.6c0-3.3 1.6-5.4 4.6-6.2l.5 1.2c-1.6.6-2.3 1.5-2.4 2.4a2.6 2.6 0 1 1-2.7 2.6z"/></svg>';
+  // Keep the last word (or a trailing "[source N]" suffix) with the trigger in one non-breaking
+  // span so the icon never drops onto a line of its own, while letting long bracketed subtitles
+  // or ultra-long tokens wrap normally on narrow viewports.
+  function splitRefName(raw) {
+    var clean = String(raw == null ? '' : raw).replace(/\s+$/, '');
+    var m = clean.match(/[\s\u00a0](\[source\s+\d+\])$/i);
+    if (m) {
+      var prefix = clean.slice(0, m.index + 1);
+      return [prefix, m[1], /\S{25,}/.test(prefix)];
+    }
+    var ws = clean.match(/[ \t\r\n]+(?=[^ \t\r\n]+$)/);
+    var head = ws ? clean.slice(0, ws.index + ws[0].length) : '';
+    var tail = ws ? clean.slice(ws.index + ws[0].length) : clean;
+    if (tail.length > 24) {
+      var nb = tail.lastIndexOf('\u00a0');
+      if (nb >= 0) {
+        head += tail.slice(0, nb) + ' ';
+        tail = tail.slice(nb + 1);
+      }
+    }
+    // Keep long unbroken tokens breakable in narrow tables while still anchoring the final
+    // characters to the icon so the trigger never orphans onto a line of its own.
+    if (tail.length > 24) {
+      head += tail.slice(0, -8);
+      return [head, tail.slice(-8), true];
+    }
+    return [head, tail, /\S{25,}/.test(head)];
+  }
   window.metaUI_render_ref = function (data, type, row) {
     if (type !== 'display') return data;
-    var label = escHtml(data);
+    var raw = String(data == null ? '' : data);
     var details = row && row[row.length - 1];
-    if (!details) return label;
+    if (!details) return escHtml(raw);
+    var parts = splitRefName(raw);
+    var plainName = raw.replace(/\u00a0/g, ' ').trim();
     var title = escHtml(row[row.length - 2] || '');
-    var aria = escHtml('Show reference for ' + (data == null ? '' : data));
-    return label + ' <button type="button" class="metaui-ref-toggle" aria-haspopup="dialog" aria-expanded="false" aria-label="' +
-      aria + '" title="' + title + '"><span class="metaui-ref-label" aria-hidden="true"></span></button>';
+    var aria = escHtml('Reference for ' + plainName);
+    var btn = '<button type="button" class="metaui-ref-toggle" aria-haspopup="dialog" aria-expanded="false" aria-label="' +
+      aria + '"' + (title ? ' title="' + title + '"' : '') + '>' + quoteIcon + '</button>';
+    var headHtml = parts[2] ? '<span class="metaui-ref-break">' + escHtml(parts[0]) + '</span>' : escHtml(parts[0]);
+    if (!parts[1]) return headHtml + btn;
+    return headHtml + '<span class="metaui-ref-nw">' + escHtml(parts[1]) + btn + '</span>';
   };
   function ensurePopover() {
     if (popover && document.body.contains(popover)) return popover;
@@ -213,8 +247,9 @@
     var top = (spaceBelow >= h || spaceBelow >= spaceAbove)
       ? Math.min(vh - h - margin, rect.bottom + 6)
       : Math.max(margin, rect.top - h - 6);
+    top = Math.max(margin, Math.min(vh - h - margin, top));
     el.style.left = Math.round(left + window.scrollX) + 'px';
-    el.style.top = Math.round(Math.max(margin, top) + window.scrollY) + 'px';
+    el.style.top = Math.round(top + window.scrollY) + 'px';
   }
   function closePopover(restoreFocus) {
     if (!popover || popover.hidden) return;
@@ -246,8 +281,9 @@
     closePopover(false);
     var el = ensurePopover();
     var titleEl = el.querySelector('.metaui-popover-title');
-    var label = (button.getAttribute('aria-label') || '').replace(/^Show reference for /, '');
+    var label = (button.getAttribute('aria-label') || '').replace(/^(?:Show )?[Rr]eference for /, '');
     titleEl.textContent = label || 'Reference';
+    el.setAttribute('aria-label', button.getAttribute('aria-label') || 'Reference details');
     el.querySelector('.metaui-popover-body').innerHTML = data[data.length - 1];
     el.hidden = false;
     activeButton = button;
@@ -500,13 +536,16 @@
   function fitPlots() {
     if (!window.Plotly) return;
     document.querySelectorAll('.tab-pane.active .js-plotly-plot').forEach(function (plot) {
-      if (plot.clientWidth && plot.parentElement.clientWidth !== plot.querySelector('.main-svg').clientWidth) window.Plotly.Plots.resize(plot);
+      var target = plot.parentElement ? plot.parentElement.clientWidth : plot.clientWidth;
+      var svg = plot.querySelector('.main-svg');
+      var cur = (plot._fullLayout && plot._fullLayout.width) || (svg ? Math.round(svg.getBoundingClientRect().width) : 0);
+      if (target && Math.abs(target - cur) > 2) window.Plotly.relayout(plot, { width: target });
     });
   }
   $(document).on('shiny:value shown.bs.tab', function () { setTimeout(function () { markTables(); spreadDots(); fitPlots(); restoreForest(); restoreModerators(); thinAxes(); }, 0); });
   $(document).on('plotly_afterplot shiny:visualchange', function () { setTimeout(fitPlots, 0); });
   // Covers window resizes and a scrollbar arriving as later outputs render.
-  new ResizeObserver(function () { clearTimeout(spreadTimer); spreadTimer = setTimeout(function () { spreadDots(); thinAxes(); }, 120); }).observe(document.documentElement);
+  new ResizeObserver(function () { clearTimeout(spreadTimer); spreadTimer = setTimeout(function () { spreadDots(); fitPlots(); thinAxes(); }, 120); }).observe(document.documentElement);
   // Two-way view switches (metaUI_switch in helpers.R): pressing the other option changes the view.
   function press(group, value) {
     group.querySelectorAll('button').forEach(function (button) { button.setAttribute('aria-pressed', String(button.dataset.value === value)); });
@@ -1316,12 +1355,13 @@ document.addEventListener('toggle', function (event) {
 })(jQuery);
 
 /* Plots are drawn on the server, so it is told whether the page is dark: the same rule as the
-   dark colours in metaui.css (system setting or data-theme, never for an author design). */
+   dark colours in metaui.css and app-design.css (system setting or data-theme; never for a
+   custom-canvas author design or the designer preview). */
 (function ($) {
   'use strict';
   var query = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
   function dark() {
-    if (document.querySelector('link[href$="app-design.css"], link[href^="metaui-design/"]')) return false;
+    if (document.querySelector('link[href$="app-design.css"]:not([data-metaui-dark="auto"]), link[href^="metaui-design/"]')) return false;
     var theme = document.documentElement.getAttribute('data-theme');
     if (theme === 'dark' || theme === 'light') return theme === 'dark';
     return !!(query && query.matches);
@@ -1446,52 +1486,62 @@ document.addEventListener('DOMContentLoaded', function () {
   });
 })(jQuery);
 
-/* Outlier diagnostics: rich hover, tap, and keyboard-accessible popover for outlier points. */
+/* Outlier diagnostics: compact non-blocking hover tooltip + docked details panel on click/tap/Enter. */
 (function ($) {
   'use strict';
-  var pop = null, pinned = false, activeTrigger = null, activeIdx = null, hideTimer = null, overPopover = false, justClickedPoint = false, wireTimer = null, violinObserver = null;
+  var tip = null, activeTrigger = null, activeIdx = null, wireTimer = null, violinObserver = null;
 
-  function ensurePopover() {
-    if (pop && document.body.contains(pop)) return pop;
-    pop = document.createElement('div');
-    pop.id = 'metaui-outlier-popover';
-    pop.className = 'metaui-outlier-popover';
-    pop.setAttribute('role', 'dialog');
-    pop.setAttribute('aria-label', 'Outlier effect details');
-    pop.setAttribute('tabindex', '-1');
-    pop.hidden = true;
-    pop.innerHTML = '<div class="metaui-outlier-pop-header"><span class="metaui-outlier-pop-title"></span>' +
-      '<button type="button" class="metaui-outlier-pop-close" aria-label="Close outlier details">&times;</button></div>' +
-      '<div class="metaui-outlier-pop-body"></div>';
-    pop.addEventListener('mouseenter', function () { overPopover = true; clearTimeout(hideTimer); });
-    pop.addEventListener('mouseleave', function () {
-      overPopover = false;
-      if (!pinned) scheduleHide();
-    });
-    document.body.appendChild(pop);
-    return pop;
+  function ensureTooltip() {
+    if (tip && document.body.contains(tip)) return tip;
+    tip = document.createElement('div');
+    tip.id = 'metaui-outlier-tooltip';
+    tip.className = 'metaui-outlier-tooltip';
+    tip.setAttribute('role', 'tooltip');
+    tip.hidden = true;
+    document.body.appendChild(tip);
+    return tip;
   }
 
-  function closePopover(restoreFocus) {
-    clearTimeout(hideTimer);
-    if (pop) pop.hidden = true;
-    overPopover = false;
-    pinned = false;
+  function hideTooltip() {
+    if (tip) tip.hidden = true;
+  }
+
+  function ensurePanel() {
+    var panel = document.getElementById('metaui-outlier-details');
+    if (panel) return panel;
+    var gd = document.getElementById('violin');
+    if (!gd) return null;
+    panel = document.createElement('div');
+    panel.id = 'metaui-outlier-details';
+    panel.className = 'metaui-outlier-panel';
+    panel.setAttribute('role', 'region');
+    panel.setAttribute('aria-label', 'Selected outlier details');
+    panel.hidden = true;
+    panel.innerHTML = '<div class="metaui-outlier-panel-header"><span class="metaui-outlier-panel-title"></span>' +
+      '<button type="button" class="metaui-outlier-panel-close" aria-label="Close outlier details">&times;</button></div>' +
+      '<div class="metaui-outlier-panel-body"></div>';
+    var host = gd.closest('.shiny-spinner-output-container') || gd.closest('.metaui-plot') || gd;
+    if (host.parentNode) host.parentNode.insertBefore(panel, host.nextSibling);
+    else document.body.appendChild(panel);
+    return panel;
+  }
+
+  function setTriggerExpanded(trig, expanded) {
+    if (!trig) return;
+    trig.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    if (expanded) trig.setAttribute('aria-controls', 'metaui-outlier-details');
+  }
+
+  function closePanel(restoreFocus) {
+    var panel = document.getElementById('metaui-outlier-details');
+    if (panel) panel.hidden = true;
     activeIdx = null;
     var trig = activeTrigger;
     activeTrigger = null;
     if (trig) {
-      trig.setAttribute('aria-expanded', 'false');
-      trig.removeAttribute('aria-controls');
+      setTriggerExpanded(trig, false);
       if (restoreFocus && document.body.contains(trig)) trig.focus();
     }
-  }
-
-  function scheduleHide() {
-    clearTimeout(hideTimer);
-    hideTimer = setTimeout(function () {
-      if (!pinned && !overPopover) closePopover(false);
-    }, 180);
   }
 
   function pointCoords(gd, idx) {
@@ -1503,79 +1553,125 @@ document.addEventListener('DOMContentLoaded', function () {
       if (!rect.width || !rect.height) return null;
       var x = rect.left + fl.margin.l + fl.xaxis.l2p(trace.x[idx]);
       var y = rect.top + fl.margin.t + fl.yaxis.l2p(trace.y[idx]);
-      return { x: x, y: y };
+      return { x: x, y: y, plotRect: rect };
     } catch (e) {
       return null;
     }
   }
 
-  function positionAt(el, x, y) {
-    var vw = window.innerWidth, vh = window.innerHeight, margin = 12;
-    el.style.maxWidth = Math.min(460, vw - margin * 2) + 'px';
+  // Offset the compact pointer-events:none tooltip away from the hovered dot and its vertical cluster.
+  function positionTooltip(el, coords) {
+    var vw = window.innerWidth, vh = window.innerHeight, margin = 10, gap = 18;
     el.style.left = margin + 'px';
-    el.style.top = '0px';
+    el.style.top = margin + 'px';
     var w = el.offsetWidth, h = el.offsetHeight;
-    var left = Math.min(Math.max(margin, x - w / 2), Math.max(margin, vw - w - margin));
-    var spaceBelow = vh - y - margin;
-    var spaceAbove = y - margin;
-    var top = (spaceBelow >= h + 12 || spaceBelow >= spaceAbove)
-      ? Math.min(vh - h - margin, y + 12)
-      : Math.max(margin, y - h - 12);
-    el.style.left = Math.round(left + window.scrollX) + 'px';
-    el.style.top = Math.round(Math.max(margin, top) + window.scrollY) + 'px';
+    var midX = coords.plotRect ? (coords.plotRect.left + coords.plotRect.width / 2) : (vw / 2);
+    var preferRight = coords.x <= midX;
+    var left, top;
+    if (preferRight && coords.x + gap + w <= vw - margin) {
+      left = coords.x + gap;
+      top = Math.min(Math.max(margin, coords.y - h / 2), Math.max(margin, vh - h - margin));
+    } else if (!preferRight && coords.x - gap - w >= margin) {
+      left = coords.x - gap - w;
+      top = Math.min(Math.max(margin, coords.y - h / 2), Math.max(margin, vh - h - margin));
+    } else if (coords.x + gap + w <= vw - margin) {
+      left = coords.x + gap;
+      top = Math.min(Math.max(margin, coords.y - h / 2), Math.max(margin, vh - h - margin));
+    } else if (coords.x - gap - w >= margin) {
+      left = coords.x - gap - w;
+      top = Math.min(Math.max(margin, coords.y - h / 2), Math.max(margin, vh - h - margin));
+    } else {
+      left = Math.min(Math.max(margin, coords.x - w / 2), Math.max(margin, vw - w - margin));
+      var spaceAbove = coords.y - margin;
+      var spaceBelow = vh - coords.y - margin;
+      top = (spaceBelow >= h + gap || spaceBelow >= spaceAbove)
+        ? Math.min(vh - h - margin, coords.y + gap)
+        : Math.max(margin, coords.y - h - gap);
+    }
+    el.style.left = Math.round(left) + 'px';
+    el.style.top = Math.round(Math.max(margin, top)) + 'px';
   }
 
-  function showPoint(gd, idx, opts) {
+  function showTooltip(gd, idx) {
+    var trace = gd && gd.data && gd.data[1];
+    var payload = trace && trace.customdata && trace.customdata[idx];
+    if (!payload || !payload.tooltip) { hideTooltip(); return; }
+    var coords = pointCoords(gd, idx);
+    if (!coords) { hideTooltip(); return; }
+    var el = ensureTooltip();
+    el.innerHTML = payload.tooltip;
+    el.setAttribute('data-outlier-idx', String(idx));
+    el.hidden = false;
+    positionTooltip(el, coords);
+  }
+
+  function showPanel(gd, idx, opts) {
     opts = opts || {};
     var trace = gd && gd.data && gd.data[1];
     var payload = trace && trace.customdata && trace.customdata[idx];
     if (!payload || !payload.html) return;
-    clearTimeout(hideTimer);
+    var panel = ensurePanel();
+    if (!panel) return;
     if (activeTrigger && activeTrigger !== opts.trigger) {
-      activeTrigger.setAttribute('aria-expanded', 'false');
-      activeTrigger.removeAttribute('aria-controls');
+      setTriggerExpanded(activeTrigger, false);
     }
-    var el = ensurePopover();
-    el.querySelector('.metaui-outlier-pop-title').textContent = payload.title || 'Outlier effect';
-    el.querySelector('.metaui-outlier-pop-body').innerHTML = payload.html;
-    el.hidden = false;
-    el.classList.toggle('metaui-outlier-pinned', !!opts.pin);
-    pinned = !!opts.pin;
+    panel.querySelector('.metaui-outlier-panel-title').textContent = payload.title || 'Outlier effect';
+    panel.querySelector('.metaui-outlier-panel-body').innerHTML = payload.html;
+    panel.setAttribute('data-outlier-idx', String(idx));
+    panel.hidden = false;
     activeIdx = idx;
     activeTrigger = opts.trigger || null;
-    if (activeTrigger) {
-      activeTrigger.setAttribute('aria-expanded', 'true');
-      activeTrigger.setAttribute('aria-controls', el.id);
+    if (activeTrigger) setTriggerExpanded(activeTrigger, true);
+    if (opts.scrollIntoView && typeof panel.scrollIntoView === 'function') {
+      panel.scrollIntoView({ block: 'nearest' });
     }
-    var coords = opts.coords;
-    if (!coords && (!opts.trigger || !opts.trigger.classList.contains('metaui-outlier-detail-btn'))) coords = pointCoords(gd, idx);
-    if (!coords && opts.trigger) {
-      var r = opts.trigger.getBoundingClientRect();
-      coords = { x: r.left + r.width / 2, y: r.bottom };
+    if (opts.focusClose) {
+      var closeBtn = panel.querySelector('.metaui-outlier-panel-close');
+      if (closeBtn) closeBtn.focus();
     }
-    if (coords) positionAt(el, coords.x, coords.y);
-    if (opts.focusClose) el.querySelector('.metaui-outlier-pop-close').focus();
   }
 
   function onPlotHover(ev) {
-    if (pinned || !ev || !ev.points || !ev.points.length) return;
+    if (!ev || !ev.points || !ev.points.length) return;
     var gd = document.getElementById('violin');
-    var pt = ev.points.find(function (p) { return p.curveNumber === 1 && p.customdata && p.customdata.html; });
-    if (!pt) return;
-    showPoint(gd, pt.pointNumber, { pin: false });
+    var pt = ev.points.find(function (p) { return p.curveNumber === 1 && p.customdata && p.customdata.tooltip; });
+    if (!pt) { hideTooltip(); return; }
+    showTooltip(gd, pt.pointNumber);
   }
   function onPlotUnhover() {
-    if (!pinned) scheduleHide();
+    hideTooltip();
   }
+  function nearestPointIdx(gd, clientX, clientY, maxDist) {
+    var trace = gd && gd.data && gd.data[1];
+    if (!trace || !trace.x || !trace.x.length) return null;
+    var bestIdx = null, bestD2 = (maxDist || 24) * (maxDist || 24);
+    for (var i = 0; i < trace.x.length; i++) {
+      var c = pointCoords(gd, i);
+      if (!c) continue;
+      var dx = c.x - clientX, dy = c.y - clientY, d2 = dx * dx + dy * dy;
+      if (d2 <= bestD2) { bestD2 = d2; bestIdx = i; }
+    }
+    return bestIdx;
+  }
+
   function onPlotClick(ev) {
     if (!ev || !ev.points || !ev.points.length) return;
     var gd = document.getElementById('violin');
     var pt = ev.points.find(function (p) { return p.curveNumber === 1 && p.customdata && p.customdata.html; });
-    if (!pt) return;
-    justClickedPoint = true;
-    setTimeout(function () { justClickedPoint = false; }, 0);
-    if (pinned && activeIdx === pt.pointNumber && !activeTrigger) { closePopover(false); return; }
-    showPoint(gd, pt.pointNumber, { pin: true, focusClose: false });
+    var idx = pt ? pt.pointNumber : null;
+    // Prefer the outlier dot closest to the actual pointer/tap coordinates so a direct tap or
+    // jump-click never inherits a stale Plotly hover target from another dot in a dense cluster.
+    if (ev.event && typeof ev.event.clientX === 'number' && typeof ev.event.clientY === 'number') {
+      var hit = nearestPointIdx(gd, ev.event.clientX, ev.event.clientY, 24);
+      if (hit !== null) idx = hit;
+    }
+    if (idx === null) return;
+    var panel = document.getElementById('metaui-outlier-details');
+    if (panel && !panel.hidden && activeIdx === idx && !activeTrigger) {
+      closePanel(false);
+      return;
+    }
+    showPanel(gd, idx, { focusClose: false, scrollIntoView: false });
   }
   // Plotly's Shiny binding calls Plotly.purge() inside renderValue() *after* shiny:value fires,
   // clearing listeners on the same #violin element. Observe #violin DOM mutations (new .plot-container)
@@ -1614,15 +1710,15 @@ document.addEventListener('DOMContentLoaded', function () {
   $(document).on('click', '.metaui-outlier-kbd-btn, .metaui-outlier-detail-btn', function (event) {
     event.preventDefault();
     event.stopPropagation();
+    hideTooltip();
     var idx = Number(this.getAttribute('data-outlier-idx'));
     var gd = document.getElementById('violin');
-    if (pinned && activeTrigger === this && activeIdx === idx) {
-      closePopover(true);
+    var panel = document.getElementById('metaui-outlier-details');
+    if (panel && !panel.hidden && activeTrigger === this && activeIdx === idx) {
+      closePanel(true);
       return;
     }
-    var fromTable = this.classList.contains('metaui-outlier-detail-btn');
-    var coords = fromTable ? null : pointCoords(gd, idx);
-    showPoint(gd, idx, { pin: true, trigger: this, coords: coords, focusClose: true });
+    showPanel(gd, idx, { trigger: this, focusClose: true, scrollIntoView: true });
   });
 
   $(document).on('keydown', '.metaui-outlier-kbd-btn', function (event) {
@@ -1635,45 +1731,34 @@ document.addEventListener('DOMContentLoaded', function () {
     if (next) next.focus();
   });
 
-  $(document).on('click', '#metaui-outlier-popover .metaui-outlier-pop-close', function () {
-    closePopover(true);
-  });
-
-  document.addEventListener('click', function (event) {
-    if (!pop || pop.hidden || !pinned || justClickedPoint) return;
-    if (pop.contains(event.target)) return;
-    if (event.target.closest && event.target.closest('.metaui-outlier-kbd-btn, .metaui-outlier-detail-btn')) return;
-    closePopover(false);
+  $(document).on('click', '#metaui-outlier-details .metaui-outlier-panel-close', function () {
+    closePanel(true);
   });
 
   document.addEventListener('keydown', function (event) {
-    if (event.key === 'Escape' && pop && !pop.hidden) {
+    if (event.key !== 'Escape') return;
+    hideTooltip();
+    var panel = document.getElementById('metaui-outlier-details');
+    if (panel && !panel.hidden) {
       event.preventDefault();
-      closePopover(true);
+      closePanel(true);
     }
   });
 
   $(document).on('shiny:value', function (event) {
     if (event.name === 'violin') {
-      closePopover(false);
+      hideTooltip();
+      closePanel(false);
       var gd = document.getElementById('violin');
       var prevData = gd && gd.data ? gd.data : null;
       wireViolin(0, prevData);
     }
   });
   $(document).on('shown.bs.tab', function () {
-    closePopover(false);
+    hideTooltip();
+    closePanel(false);
     wireViolin(0, null);
   });
-  window.addEventListener('resize', function () {
-    if (pop && !pop.hidden && activeIdx !== null) {
-      var gd = document.getElementById('violin');
-      var coords = (activeTrigger && activeTrigger.classList.contains('metaui-outlier-detail-btn')) ? null : pointCoords(gd, activeIdx);
-      if (!coords && activeTrigger) {
-        var r = activeTrigger.getBoundingClientRect();
-        coords = { x: r.left + r.width / 2, y: r.bottom };
-      }
-      if (coords) positionAt(pop, coords.x, coords.y);
-    }
-  });
+  window.addEventListener('scroll', hideTooltip, { passive: true });
+  window.addEventListener('resize', hideTooltip);
 })(jQuery);
