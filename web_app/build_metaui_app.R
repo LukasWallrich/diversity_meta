@@ -3,7 +3,7 @@
 # The app is written to web_app/metaui_app/ and deployed from there.
 # metaUI is needed only to build; the generated app lists its own CRAN dependencies.
 suppressPackageStartupMessages({library(metaUI); library(dplyr); library(forcats)})
-stopifnot(packageVersion("metaUI") >= "0.2.0.9031") # r-scale fitting, primary_note, selected-data download
+stopifnot(packageVersion("metaUI") >= "0.2.0.9032") # r-scale fitting, primary_note, selected-data download
 
 my_data <- readRDS("SM2 - Analysis/data/full_dataset.rds")
 refs <- readRDS("web_app/references.rds")

@@ -55,7 +55,7 @@
         else if (aggregation_method[1] == "gls") "the inverse-covariance GLS study-level averages used by the study-level models (see Methods); with correlated effects of unequal precision they can assign negative weights and lie outside a study&rsquo;s observed effects."
         else "the unweighted study-level averages (Borenstein et al., 2009) used by the study-level models (see Methods).",
         " Summaries: the primary model, where the authors chose one, with multilevel and robust variance estimation (RVE).<span class='metaui-forest-numbering'> Effects keep their numbers from the full dataset, so a selection can leave gaps.</span></p>"))
-      zscore_help <- HTML("<p class='metaui-help-text'>z = (effect \u2212 mean of all effects in the full dataset) / their SD, on the fitting scale. This is a simple standardization, not a model-based outlier test; Outlier diagnostics gives the values used.</p>")
+      zscore_help <- tagList(HTML("<p class='metaui-help-text'>z = (effect \u2212 mean of all effects in the full dataset) / their SD, on the fitting scale. This is a simple standardization, not a model-based outlier test.</p>"), uiOutput("distribution_note"))
       # Result tabs show not_analysed until the first analysis has finished. A tab with
       # precomputed content (opening = TRUE) shows it from the first paint instead.
       # Only the Summary tab carries the strip of effects, so the page holds it once.
