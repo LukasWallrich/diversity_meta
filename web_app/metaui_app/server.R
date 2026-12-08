@@ -978,8 +978,9 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
     id <- if (is.null(input$computation)) "primary" else input$computation
     specs <- metaUI_computation_specs(metaUI__df)
     spec <- Filter(function(x) x$id == id, specs)
-    p(class = "metaui-note", if (length(spec)) spec[[1]]$justification else "As supplied by the authors.",
-      "The z-score filter uses the primary computation.")
+    primary_why <- attr(metaUI__df, "metaUI_validation")$primary_justification
+    p(class = "metaui-note", if (length(spec)) spec[[1]]$justification else if (!is.null(primary_why)) primary_why else "As supplied by the authors.",
+      "The Exclude extreme effects filter uses z-scores from the primary computation.")
   })
 
   bayesian_options <- NULL
@@ -1182,10 +1183,14 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
           tags$p(class = "metaui-primary-reading metaui-truncation-note", metaUI_truncation_text) },
       # The tinted first row of the table below names the model and its k; the line here names it when no estimate is shown or when the authors attached a primary note.
       { primary_shown <- metaUI_primary_label(row$Model, primary_model, primary_note)
+        # With author-defined computations, the one these results use (as applied, not as now chosen in the sidebar).
+        computations <- metaUI_computations(metaUI__df)
+        computation <- if (length(computations) > 1L) names(computations)[match(attr(df_filtered(), "metaUI_computation"), computations)] else NA_character_
         label <- trimws(paste0(if (row$status != "ok") paste0(primary_shown, ". Primary analysis, chosen by the authors.") else if (!is.null(primary_note) && nzchar(primary_note)) paste0("Primary analysis: ", primary_shown, ".") else "",
+          if (length(computation) == 1L && !is.na(computation)) paste0(" Effect-size computation: ", computation, ".") else "",
           if (grepl("hedges|cohen|standardi[sz]ed mean|^smd$", metaUI_eff_size_type_label, ignore.case = TRUE)) " Effects are standardized mean differences, in standard deviations." else
           # The headline names r alone; a qualified label (adjusted for attenuation, say) is given here.
-          if (metaUI__df$metaUI__es_type[1] %in% c("ZCOR", "COR") && !tolower(metaUI_eff_size_type_label) %in% c("r", "correlation r", "correlation")) paste0(" Effects are correlations: ", metaUI_eff_size_type_label, ".") else
+          if (metaUI__df$metaUI__es_type[1] %in% c("ZCOR", "COR") && !tolower(metaUI_eff_size_type_label) %in% c("r", "correlation r", "correlation (r)", "correlation")) paste0(" Effects are correlations: ", metaUI_eff_size_type_label, ".") else
           if (ratio_scale) paste0(" Effects are ", metaUI_scale(metaUI__df$metaUI__es_type[1])$name, "s: 1 means no difference between the groups.") else ""))
         if (nzchar(label)) tags$p(class = "metaui-primary-label", label) },
       if (row$status == "ok" && nzchar(row$warnings)) tags$p(class = "metaui-primary-warning", paste("Warnings:", metaUI_visitor_warnings(row$warnings))),

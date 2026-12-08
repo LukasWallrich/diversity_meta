@@ -3,7 +3,7 @@
 # The app is written to web_app/metaui_app/ and deployed from there.
 # metaUI is needed only to build; the generated app lists its own CRAN dependencies.
 suppressPackageStartupMessages({library(metaUI); library(dplyr); library(forcats)})
-stopifnot(packageVersion("metaUI") >= "0.2.0.9032") # r-scale fitting, primary_note, selected-data download
+stopifnot(packageVersion("metaUI") >= "0.2.0.9033") # r-scale fitting, primary_note, selected-data download
 
 my_data <- readRDS("SM2 - Analysis/data/full_dataset.rds")
 refs <- readRDS("web_app/references.rds")
@@ -14,7 +14,10 @@ filters <- c("Domain" = "domain", "Sub-Domain" = "sub_dom", "Year" = "year_merge
   "Diversity concept" = "meas_type", "Performance measure" = "objective_rater", "Complexity" = "complexity",
   "Interdependence" = "interdep", "Longevity" = "longevity", "Power distance" = "power_distance", "Collectivism" = "collectivism")
 
+# full_dataset.rds holds the unadjusted SE of the reported r, sqrt((1 - r^2) / (n - 2)); it serves the
+# uncorrected computation, and se becomes the SE of the attenuation-corrected r.
 my_data <- my_data %>% mutate(
+  var_rep = se^2,
   se = sqrt(var_adj),
   p_value = 2 * (1 - pt(abs(r_adj / se), n_teams - 2)),
   country_grp = fct_lump_min(country, 3),
@@ -60,9 +63,15 @@ stopifnot(!anyNA(my_data$citation), n_distinct(my_data$citation) == n_distinct(m
 
 # The paper pooled attenuation-corrected correlations on the r scale, so the models fit r.
 # The publication-bias analyses use Fisher's z (metaUI's rule for r-scale data).
+# Visitors can switch to the reported, uncorrected correlations; both fit r and keep every effect.
 shiny_data <- prepare_data(my_data, article_label = "citation", study_label = "study_name", es_field = "r_adj",
   se = "se", pvalue = "p_value", sample_size = "n_teams", variance = "var_adj", filters = filters,
-  es_type = "COR", es_id = "effect_id", es_label = "effect_label", variance_scale = "r", fitting_scale = "r", direction = "positive")
+  es_type = "COR", es_id = "effect_id", es_label = "effect_label", variance_scale = "r", fitting_scale = "r", direction = "positive",
+  primary_label = "Attenuation-corrected r",
+  primary_justification = "Correlations corrected for attenuation due to measurement unreliability, as in the paper's main analyses.",
+  alternatives = list("Uncorrected r" = list(es_field = "r_rep", variance = "var_rep", es_type = "COR", variance_scale = "r",
+    justification = paste("The correlations as reported, without the paper's correction for unreliability,",
+      "with the usual sampling variance (1\u00a0\u2212\u00a0r\u00b2)\u00a0/\u00a0(n\u00a0\u2212\u00a02)."))))
 
 # metaUI's default multilevel model is the paper's main analysis (SM2 - Analysis/2_main_meta.Rmd): metafor::rma.mv
 # with REML, random effects for studies and effects within studies, sampling errors within a study correlated
@@ -74,7 +83,7 @@ info <- my_data %>% distinct(study = study_name, .keep_all = TRUE) %>%
   transmute(study, url = link, title = as.character(title), reference, bibtex)
 
 generate_shiny(shiny_data, dataset_name = "Diversity and team performance",
-  eff_size_type_label = "r (corrected for attenuation)", models = models,
+  eff_size_type_label = "Correlation (r)", models = models,
   primary_model = primary, study_info = info, save_to_folder = "web_app/metaui_app",
   launch_app = FALSE, overwrite = TRUE,
   citation = paste0("Please cite the paper when using this app or its data:<br/>Wallrich, L., Opara, V., Wesołowska, M., Barnoth, D., &amp; Yousefi, S. (2024). ",

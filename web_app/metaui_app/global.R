@@ -145,7 +145,7 @@ if (!suppressMessages(requireNamespace("zcurve", quietly = TRUE))) {
   source(file.path(f, 'dmetar_contributions.R'), local = TRUE)
   server <- source(file.path(f, 'server.R'), local = TRUE) %>% purrr::pluck('value')
   ui <- source(file.path(f, 'ui.R'), local = TRUE)  %>% purrr::pluck('value')
-  metaUI_eff_size_type_label <- "r (corrected for attenuation)"
+  metaUI_eff_size_type_label <- "Correlation (r)"
   metaUI__df <- readRDS(file.path(f, 'dataset.rds'))
   metaUI_dataset_key <- unname(tools::md5sum(file.path(f, 'dataset.rds')))
 
