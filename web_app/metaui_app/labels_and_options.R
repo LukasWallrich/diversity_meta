@@ -46,7 +46,7 @@
 
       zcurve_main <- HTML("<h4>Z-curve of effects</h4>")
 
-      diagnostics_main <- HTML("<h3>Distribution of effect sizes</h3><p class='metaui-note'>Dots mark effects more than 1.5 interquartile ranges (IQR) beyond the middle 50%. Hover over a dot for a summary, or click or tap it to open full details below the plot; the list below gives them all.</p>")
+      diagnostics_main <- HTML("<h3>Distribution of effect sizes</h3><p class='metaui-note metaui-outlier-help'>Dots mark effects more than 1.5 interquartile ranges (IQR) beyond the middle 50%. Move over a dot to preview it in the panel on the right, and click the dot to keep it there. <kbd>&#8592;</kbd> <kbd>&#8594;</kbd> step to the neighbouring effect, <kbd>Esc</kbd> closes.</p>")
       diagnostics_loo <- HTML("<h3>How much does the average change without one study?</h3><p class='metaui-note'>The average effect with each study left out in turn, largest change first.</p>")
       diagnostics_het <- HTML("<h3>Heterogeneity (REML multilevel model)</h3>")
 
