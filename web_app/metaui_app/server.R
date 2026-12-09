@@ -191,9 +191,9 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
     counts <- attr(df, "metaUI_filter_report")
     studies <- length(unique(df$metaUI__study_id))
     n <- function(x) format(x, big.mark = ",")
-    if (filters_changed()) paste0("Results show the previous selection: ", n(counts$retained_rows), " of ", n(counts$available_rows),
+    if (filters_changed()) paste0("Showing previous selection: ", n(counts$retained_rows), " of ", n(counts$available_rows),
       " effects.")
-    else paste0("Results use ", n(counts$retained_rows), " of ", n(counts$available_rows), " effects (", n(studies), if (studies == 1L) " study)" else " studies)")
+    else paste0(n(counts$retained_rows), " of ", n(counts$available_rows), " effects (", n(studies), if (studies == 1L) " study)" else " studies) selected.")
   })
 
   output$selection_status <- renderText({
@@ -210,13 +210,13 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
     # Only filters that removed effects are listed.
     details <- paste(paste(filter_names[excluded > 0], excluded[excluded > 0], sep = ": "), collapse = "; ")
     upload <- attr(df, "metaUI_upload_info")
-    paste(if (is.null(upload)) "Built dataset (as published with this app)." else paste0("Uploaded data: ", upload$file,
-      " (", upload$rows, " rows), not the authors' dataset. ", upload$z_rule,
-      "; supplied z disagreements: ", upload$z_disagreements, ". ", upload$changes, upload$checkbox_note),
-      if (length(metaUI_computation_specs(metaUI__df))) paste0("Computation: ",
-        names(metaUI_computations(metaUI__df))[match(attr(df, "metaUI_computation"), metaUI_computations(metaUI__df))], ".") else "",
-      "Selected", format(counts$retained_rows, big.mark = ","), "of", format(counts$available_rows, big.mark = ","),
-      "rows.", if (counts$total_excluded == 0) "No effects excluded." else paste("Excluded", format(counts$total_excluded, big.mark = ","), paste0("by successive filters (", details, ").")))
+    calc_txt <- if (length(metaUI_computation_specs(metaUI__df))) paste0("Calculation: ",
+      names(metaUI_computations(metaUI__df))[match(attr(df, "metaUI_computation"), metaUI_computations(metaUI__df))], ".") else ""
+    trimws(paste(
+      if (is.null(upload)) "Published dataset." else paste0("Uploaded data: ", upload$file, " (", format(upload$rows, big.mark = ","), if (upload$rows == 1L) " effect)." else " effects).", if (nzchar(trimws(upload$changes))) paste0(" ", trimws(upload$changes)) else ""),
+      calc_txt,
+      if (counts$total_excluded == 0) paste0("All ", format(counts$available_rows, big.mark = ","), " effects are included.")
+      else paste0("Excluded ", format(counts$total_excluded, big.mark = ","), if (counts$total_excluded == 1L) " effect" else " effects", " (", details, ").")))
   })
 
   outputOptions(output, "selection_status", suspendWhenHidden = FALSE)
@@ -238,8 +238,8 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
   output$stale_banner <- renderText({
     if (!is.null(state_values$pending_upload_filters)) return(paste0("Applying the ", if (state_values$restore_source == "upload") "uploaded" else "linked", " selection\u2026"))
     if (!isTruthy(input$go) || !filters_changed()) return("")
-    if (identical(pending_rows(), 0L)) "No effects match the new filters; these results are for the previous selection."
-    else "These results are for the previous selection."
+    if (identical(pending_rows(), 0L)) "No effects match the new filters; showing the previous selection."
+    else "Showing the previous selection."
   })
   outputOptions(output, "stale_banner", suspendWhenHidden = FALSE)
   observe({
@@ -249,11 +249,11 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
   })
 
   output$apply_state <- renderText({
-    if (!is.null(state_values$pending_upload_filters)) return(paste("Restoring", state_values$restore_source, "filters, then analyzing."))
+    if (!is.null(state_values$pending_upload_filters)) return(paste0("Restoring ", state_values$restore_source, " filters\u2026"))
     if (isTruthy(input$go) && filters_changed()) {
       pending <- pending_rows()
-      if (identical(pending, 0L)) "No effects match these filters. Widen them to update the results."
-      else if (is.na(pending)) "New selection. Update results to apply it." else paste0("New selection: ", format(pending, big.mark = ","), if (pending == 1L) " effect" else " effects", ". Update results to apply it.")
+      if (identical(pending, 0L)) "No effects match these filters."
+      else if (is.na(pending)) "Filters changed." else paste0(format(pending, big.mark = ","), if (pending == 1L) " effect matches" else " effects match", " the current filters.")
     }
     else ""
   })
@@ -791,14 +791,14 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
     st <- fit_status_state()
     if (!is.null(st) && identical(st$df, df)) {
       if (identical(st$status, "fitting")) return("Summary models are fitting in the background\u2026")
-      if (identical(st$status, "deferred")) return("Summary models fit when you open Summary.")
-      if (isTRUE(st$precomputed)) return("Precomputed when this app was built.")
-      if (isTRUE(st$cache_hit)) return("Reused identical earlier fits.")
+      if (identical(st$status, "deferred")) return("Background fitting stopped; Summary models will fit when you open Summary.")
+      if (isTRUE(st$precomputed)) return("Precomputed at build.")
+      if (isTRUE(st$cache_hit)) return("Reused cached fits.")
       return(sprintf("Fitted in %.2f s.", st$seconds))
     }
     peeked <- attr(fit_cached, "peek")(df, models_to_run, correlation_dependent, aggregation_method[1])
     if (!is.null(peeked)) {
-      return(if (isTRUE(peeked$precomputed)) "Precomputed when this app was built." else "Reused identical earlier fits.")
+      return(if (isTRUE(peeked$precomputed)) "Precomputed at build." else "Reused cached fits.")
     }
     if (!is.null(bg_state$latest) && identical(bg_state$latest$df, df)) {
       return(sprintf("Fitted in %.2f s.", bg_state$latest$result$calculation_seconds))
@@ -806,7 +806,7 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
     if (is.null(input$metaui_tabs) || identical(input$metaui_tabs, "Summary")) {
       result <- estimatesreactive()
       req(result)
-      return(if (isTRUE(result$precomputed)) "Precomputed when this app was built." else if (result$cache_hit) "Reused identical earlier fits." else sprintf("Fitted in %.2f s.", result$calculation_seconds))
+      return(if (isTRUE(result$precomputed)) "Precomputed at build." else if (result$cache_hit) "Reused cached fits." else sprintf("Fitted in %.2f s.", result$calculation_seconds))
     }
     "Summary models are fitting in the background\u2026"
   })
@@ -970,7 +970,7 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
     }, character(1))
     notes <- if (length(warned)) paste0('<ol class="metaui-warnings">',
       paste0("<li>", esc(table$computation[warned]), " \u2014 ", esc(table$Model[warned]), ": ", esc(note_text[warned]), "</li>", collapse = ""), "</ol>") else ""
-    paste0('<table class="table"><thead><tr><th>Computation</th><th>Model</th><th', num, '>Estimate</th><th', num, '>',
+    paste0('<table class="table"><thead><tr><th>Calculation</th><th>Model</th><th', num, '>Estimate</th><th', num, '>',
       esc(interval_head), '</th><th', num, '><i>k</i></th></tr></thead><tbody>',
       paste(rows, collapse = ""), "</tbody></table>", notes, metaUI_truncation_note(table))
   })
@@ -979,8 +979,15 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
     specs <- metaUI_computation_specs(metaUI__df)
     spec <- Filter(function(x) x$id == id, specs)
     primary_why <- attr(metaUI__df, "metaUI_validation")$primary_justification
-    p(class = "metaui-note", if (length(spec)) spec[[1]]$justification else if (!is.null(primary_why)) primary_why else "As supplied by the authors.",
-      "The Exclude extreme effects filter uses z-scores from the primary computation.")
+    primary_name <- names(metaUI_computations(metaUI__df))[1]
+    if (length(spec)) {
+      p(class = "metaui-note", spec[[1]]$justification,
+        paste0("The Exclude extreme effects filter always uses the default calculation (", primary_name, ")."))
+    } else if (!is.null(primary_why) && nzchar(trimws(primary_why))) {
+      p(class = "metaui-note", primary_why)
+    } else {
+      NULL
+    }
   })
 
   bayesian_options <- NULL
@@ -1094,24 +1101,16 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
     req(!is.null(bound), "assessment" %in% names(table))
     # Only models with an interval are assessed; the others are counted separately.
     assessed <- table$assessment != "Not assessed"
-    p(class = "metaui-reading", HTML(paste0("<b>", sum(grepl("within bounds", table$assessment, fixed = TRUE)), " of ", sum(assessed), "</b> 90% ", if (sum(assessed) == 1L) "interval lies" else "intervals lie", " within ", if (ratio_scale) paste0(format(signif(min(bound, 1 / bound), 3)), " to ", format(signif(max(bound, 1 / bound), 3))) else paste0("\u00b1", format(bound)), ".",
-      if (any(!assessed)) paste0(" ", sum(!assessed), if (sum(!assessed) == 1L) " model was" else " models were", " not estimated or gave no 90% interval, so ", if (sum(!assessed) == 1L) "it is" else "they are", " not assessed.") else "")))
+    p(class = "metaui-reading", HTML(paste0("<b>", sum(grepl("within bounds", table$assessment, fixed = TRUE)), " of ", sum(assessed), "</b> assessed ", if (sum(assessed) == 1L) "model falls" else "models fall", " within ", if (ratio_scale) paste0(format(signif(min(bound, 1 / bound), 3)), " to ", format(signif(max(bound, 1 / bound), 3))) else paste0("\u00b1", format(bound)), " (90% interval).",
+      if (any(!assessed)) paste0(" ", sum(!assessed), " omitted because ", if (sum(!assessed) == 1L) "it was" else "they were", " not estimated or reported no 90% interval.") else "")))
   })
-  # The small-sample corrections of the default models that this app fits (see Methods).
-  small_sample_text <- paste(c(
-    if (any(models_to_run$code == metaUI_code_multilevel)) "The multilevel model\u2019s intervals use a t distribution with containment degrees of freedom.",
-    if (any(models_to_run$code == metaUI_code_rve)) "RVE uses Tipton\u2019s small-sample correction.",
-    if (any(models_to_run$code == metaUI_code_random)) "The random-effects model uses the Hartung-Knapp adjustment."), collapse = " ")
   output$equivalence_note <- renderUI({
     req(is.null(input$metaui_tabs) || identical(input$metaui_tabs, "Summary"))
     table <- interval_assessment()
     tagList(
       if ("reason" %in% names(table)) p(class = "metaui-reason", table$reason),
-      # Defines the labels in the table, which the downloads keep word for word.
-      if (!"reason" %in% names(table) && any(table$assessment %in% c("Interval within bounds", "Exceeds positive bound", "Exceeds negative bound", "Exceeds upper bound", "Exceeds lower bound", "Inconclusive")))
-        p(class = "metaui-note", if (ratio_scale) "Interval within bounds: the whole 90% interval lies between the lower and the upper bound. Exceeds upper (lower) bound: the whole interval lies above the upper bound (below the lower one). Inconclusive: the interval crosses a bound."
-          else "Interval within bounds: the whole 90% interval lies between the negative and the positive bound. Exceeds positive (negative) bound: the whole interval lies above the positive bound (below the negative one). Inconclusive: the interval crosses a bound."),
-      tags$details(class = "metaui-help", tags$summary("How to read this assessment"), tags$p(if (ratio_scale) "An interval that lies strictly inside the bounds rejects, at .05 each, both an effect at or below the lower bound and one at or above the upper bound." else "An interval that lies strictly inside the bounds rejects, at .05 each, both an effect at or below the negative bound and one at or above the positive bound.", " This pair of one-sided tests (TOST) is the usual equivalence test, and its 90% interval matches it; requiring the 95% interval would make the test stricter than its stated level. For default models, the intervals rest on the model assumptions. Custom intervals have unknown coverage. For Bayesian rows, a 90% credible interval inside the bounds means at least 90% posterior probability within them; it depends on the prior and is not a TOST. ", small_sample_text, " Bias-adjusted models rest on their own assumptions. This assesses the average effect; individual true effects can still exceed the bound.")))
+      if (!"reason" %in% names(table) && any(table$assessment %in% "Inconclusive"))
+        p(class = "metaui-note", "Inconclusive means the 90% interval crosses a bound."))
   })
 
   # MODEL COMPARISON -----------------------------------------------------
@@ -1132,7 +1131,7 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
       labels <- c(stats::setNames(sub("^metaUI__filter_", "", filter_cols), metaUI_filter_id(filter_cols)), outliers_z_scores = "z-score range")
       last <- names(counts)[max(which(unlist(counts) > 0), 0)]
       return(div(class = "metaui-empty", role = "status", tags$p(class = "metaui-empty-title", "No effects match this selection"),
-        tags$p(if (length(last)) paste0("The ", unname(labels[last]), " filter removed the last remaining effects. "), "Change it, or ", tags$button(type = "button", class = "metaui-reset-link", "reset the filters"), " to select every effect again.")))
+        tags$p(if (length(last)) paste0("The ", unname(labels[last]), " filter excluded the last remaining effects. "), "Adjust it or ", tags$button(type = "button", class = "metaui-reset-link", "reset the filters"), ".")))
     }
     computed <- estimatesfiltered()
     req(computed)
@@ -1141,10 +1140,10 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
     few_studies <- function(estimated) {
       studies <- length(unique(df_filtered()$metaUI__study_id))
       if (estimated && studies < 10L) tags$p(class = "metaui-primary-warning", paste0("With only ", studies, if (studies == 1L) " study" else " studies",
-        ", these estimates are fragile: the variation between studies is poorly estimated, intervals can be too narrow or very wide, and bias-adjusted estimates are unstable."))
+        ", heterogeneity is poorly estimated and the pooled effect, intervals, and bias adjustments are unstable."))
     }
     if (is.null(primary_model)) return(div(class = "metaui-primary metaui-primary-none",
-      tags$p("The authors have not marked a primary model. The rows below are alternative estimators for the same selection; they answer different questions and the app does not choose between them."),
+      tags$p("No primary model is set. The estimators below make different assumptions and answer different questions."),
       few_studies(any(table$status == "ok")), metaUI_author_note("primary")))
     index <- primary_index(table)
     if (!length(index)) return(div(class = "metaui-primary metaui-primary-missing", role = "alert",
@@ -1164,14 +1163,14 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
         if (is.na(row$LCL) || is.na(row$UCL)) "no interval reported"
         else if (nchar(interval) <= 10L) paste0('<span class="metaui-ci-nowrap">', interval, " [", fmt(row$LCL), ", ", fmt(row$UCL), "]</span>")
         else paste0(interval, ' <span class="metaui-ci-nowrap">[', fmt(row$LCL), ", ", fmt(row$UCL), "]</span>"))))
-      else tags$p(class = "metaui-primary-gap", tags$b("Not estimated for this selection: "), metaUI_visitor_reason(row$reason, row$warnings), " The app does not substitute another model.", HTML(metaUI_author_reason(row$reason))),
+      else tags$p(class = "metaui-primary-gap", tags$b("Not estimated for this selection: "), metaUI_visitor_reason(row$reason, row$warnings), HTML(metaUI_author_reason(row$reason))),
       # The headline already gives the sign and the interval; this adds what it cannot.
       { reading <- if (row$status == "ok") trimws(paste0(
           { others <- table[-index[1], , drop = FALSE]; others <- others[others$status == "ok", , drop = FALSE]
-            if (nrow(others) > 1L) paste0("Across the ", nrow(others), " other estimators, estimates range from ", fmt(min(others$es)), " to ", fmt(max(others$es)), ".") else "" },
+            if (nrow(others) > 1L) paste0("Other estimators range from ", fmt(min(others$es)), " to ", fmt(max(others$es)), ".") else "" },
           # An introduction from the authors states the direction in their own words.
-          if (nzchar(welcome_text)) "" else switch(metaUI__df$metaUI__direction[1], positive = if (ratio_scale) " Ratios above 1 are in the direction the authors expected." else " Positive values are in the direction the authors expected.",
-            negative = if (ratio_scale) " Ratios below 1 are in the direction the authors expected." else " Negative values are in the direction the authors expected.", ""))) else ""
+          if (nzchar(welcome_text)) "" else switch(metaUI__df$metaUI__direction[1], positive = if (ratio_scale) " Ratios above 1 are in the authors\u2019 expected direction." else " Positive values are in the authors\u2019 expected direction.",
+            negative = if (ratio_scale) " Ratios below 1 are in the authors\u2019 expected direction." else " Negative values are in the authors\u2019 expected direction.", ""))) else ""
         if (nzchar(reading)) tags$p(class = "metaui-primary-reading", reading) },
       # How far true effects spread around the average, where the model gives a prediction interval.
       # With fewer than three studies the spread between studies is barely estimable, so no interval is given.
@@ -1181,17 +1180,17 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
       { shown_limits <- intersect(c("LCL", "UCL", if (length(unique(df_filtered()$metaUI__study_id)) >= 3L) c("PI_LCL", "PI_UCL")), names(row))
         if (row$status == "ok" && any(unlist(row[shown_limits]) != unlist(computed[index[1], shown_limits]), na.rm = TRUE))
           tags$p(class = "metaui-primary-reading metaui-truncation-note", metaUI_truncation_text) },
-      # The tinted first row of the table below names the model and its k; the line here names it when no estimate is shown or when the authors attached a primary note.
+      # The tinted first row of the table below names the model and its k; the line here names it only when not estimated, plus the applied calculation and scale clarification where helpful.
       { primary_shown <- metaUI_primary_label(row$Model, primary_model, primary_note)
-        # With author-defined computations, the one these results use (as applied, not as now chosen in the sidebar).
+        # With author-defined calculations, the one these results use (as applied, not as now chosen in the sidebar).
         computations <- metaUI_computations(metaUI__df)
         computation <- if (length(computations) > 1L) names(computations)[match(attr(df_filtered(), "metaUI_computation"), computations)] else NA_character_
-        label <- trimws(paste0(if (row$status != "ok") paste0(primary_shown, ". Primary analysis, chosen by the authors.") else if (!is.null(primary_note) && nzchar(primary_note)) paste0("Primary analysis: ", primary_shown, ".") else "",
-          if (length(computation) == 1L && !is.na(computation)) paste0(" Effect-size computation: ", computation, ".") else "",
-          if (grepl("hedges|cohen|standardi[sz]ed mean|^smd$", metaUI_eff_size_type_label, ignore.case = TRUE)) " Effects are standardized mean differences, in standard deviations." else
+        label <- trimws(paste0(if (row$status != "ok") paste0(primary_shown, " (primary model).") else "",
+          if (length(computation) == 1L && !is.na(computation)) paste0(" Effect-size calculation: ", computation, ".") else "",
+          if (grepl("hedges|cohen|^smd$", metaUI_eff_size_type_label, ignore.case = TRUE) && !grepl("standardi[sz]ed mean difference", metaUI_eff_size_type_label, ignore.case = TRUE)) " Standardized mean differences are in SD units." else
           # The headline names r alone; a qualified label (adjusted for attenuation, say) is given here.
-          if (metaUI__df$metaUI__es_type[1] %in% c("ZCOR", "COR") && !tolower(metaUI_eff_size_type_label) %in% c("r", "correlation r", "correlation (r)", "correlation")) paste0(" Effects are correlations: ", metaUI_eff_size_type_label, ".") else
-          if (ratio_scale) paste0(" Effects are ", metaUI_scale(metaUI__df$metaUI__es_type[1])$name, "s: 1 means no difference between the groups.") else ""))
+          if (metaUI__df$metaUI__es_type[1] %in% c("ZCOR", "COR") && !tolower(metaUI_eff_size_type_label) %in% c("r", "correlation r", "correlation (r)", "correlation")) paste0(" Correlations are reported as ", metaUI_eff_size_type_label, ".") else
+          if (ratio_scale) paste0(" ", if (metaUI__df$metaUI__es_type[1] == "OR") "An " else "A ", metaUI_scale(metaUI__df$metaUI__es_type[1])$name, " of 1 indicates no difference.") else ""))
         if (nzchar(label)) tags$p(class = "metaui-primary-label", label) },
       if (row$status == "ok" && nzchar(row$warnings)) tags$p(class = "metaui-primary-warning", paste("Warnings:", metaUI_visitor_warnings(row$warnings))),
       few_studies(row$status == "ok"))
@@ -1208,36 +1207,25 @@ list(col = "metaUI__filter_Collectivism", id = "metaUI__filter_Collectivism", ty
   output$scale_note <- renderUI({
     metric <- metaUI__df$metaUI__es_type[1]
     direction <- metaUI__df$metaUI__direction[1]
-    scale_text <- if (metric == "ZCOR") paste("Correlations are fitted as Fisher z and shown as r.",
-      "Slopes of numeric moderators, heterogeneity variances and the Egger test have no r equivalent and stay on the Fisher z scale.") else
-      if (metric == "COR") paste("Correlations are fitted on the r scale, as the authors supplied them, without transformation.",
-        "The publication-bias analyses (trim-and-fill, p-uniform*, the selection model, PET-PEESE, the funnel plot, Egger\u2019s test, p-curve and z-curve)",
-        "are fitted on Fisher z instead, because they assume standard errors that do not depend on the effect; their estimates are shown as r,",
-        "correlations of \u22121 or 1 (which have no z) are left out of them, and the Egger test stays on the Fisher z scale.") else
+    scale_text <- if (metric == "ZCOR") "Correlations are fitted on Fisher <i>z</i> and back-transformed to <i>r</i> for display; numeric moderator slopes, heterogeneity variances, and Egger\u2019s test stay on Fisher <i>z</i>." else
+      if (metric == "COR") "Correlations are fitted directly on <i>r</i>. Publication-bias analyses are fitted on Fisher <i>z</i> (excluding correlations of \u22121 or 1), with estimates back-transformed to <i>r</i> and Egger\u2019s test kept on Fisher <i>z</i>." else
       if (ratio_scale) { name <- metaUI_scale(metric)$name
-        paste0(if (length(metaUI_count_columns(metaUI__df))) paste0("Each ", name, " was computed from the study&rsquo;s 2&times;2 table of counts (metafor::escalc), adding 0.5 to every cell of a table with a zero cell. ", metaUI_double_zero_text(metaUI__df)) else "",
-          "Models are fitted to log ", name, "s, on which sampling errors are roughly normal; estimates, confidence and prediction intervals are shown as ", name, "s by exponentiating. ",
-          if (metric == "OR") "An " else "A ", name, " of 1 means no difference; plots use a log axis, so that ratios such as 0.5 and 2 lie equally far from 1. ",
-          "Slopes of numeric moderators (change in the log ", name, " per unit), heterogeneity variances and the Egger test have no ratio equivalent and stay on the log scale. ",
-          "Downloads give es, LCL, UCL and the prediction and 90% intervals as ", name, "s; fit_es, fit_LCL and fit_UCL, and the effect sizes and variances in the dataset, are log ", name, "s.") } else
-      paste0("Effects are fitted and shown on the scale the authors chose: ", metaUI_label_html(metaUI_eff_size_type_label), ".")
-    direction_text <- if (direction == "unspecified") paste("The authors stated no expected direction. Methods that need one (by default p-uniform*,",
-      "the Hedges-Vevea selection model and p-curve) are reported as unsupported rather than guessed.") else
-      paste0("Direction the authors expected: ", direction, if (ratio_scale) (if (direction == "positive") " (ratios above 1)" else " (ratios below 1)") else "", ". Direction-dependent methods (p-uniform*, the Hedges-Vevea selection model, p-curve) analyze effects in that direction",
-        if (direction == "negative") "; their inputs are sign-flipped for fitting and their estimates flipped back for display" else "", ". PET-PEESE tests PET's intercept one-sided in that direction. Other models are two-sided.")
+        paste0(if (length(metaUI_count_columns(metaUI__df))) paste0("Computed from 2&times;2 counts with <code>metafor::escalc</code> (adding 0.5 to tables with a zero cell). ", metaUI_double_zero_text(metaUI__df)) else "",
+          "Models are fitted on log ", name, "s and exponentiated for display, with plots on a log axis around 1 (no difference). ",
+          "Numeric moderator slopes, heterogeneity variances, and Egger\u2019s test stay on the log scale. Downloads include both display-scale and log-scale values.") } else ""
+    direction_text <- if (direction == "unspecified") "No expected direction was specified, so directional bias methods (p-uniform*, the Hedges-Vevea selection model, and p-curve) are omitted." else
+      paste0("Expected direction: ", direction, if (ratio_scale) (if (direction == "positive") " (ratios above 1)" else " (ratios below 1)") else "", ". Directional bias methods (p-uniform*, the Hedges-Vevea selection model, and p-curve) and PET\u2019s intercept test are one-sided in that direction; all other models are two-sided.")
     # With one effect per study there is no within-study dependence to describe.
     dependence_text <- if (!anyDuplicated(df_filtered()$metaUI__study_id)) paste("In this selection every study contributes one effect, and studies are assumed independent.",
-        if (any(models_to_run$code == metaUI_code_multilevel)) paste("Effect-level and study-level models therefore use the same data, and the multilevel model is the standard random-effects model (REML).",
-          "Its interval uses a t distribution with k \u2212 1 degrees of freedom; trim-and-fill uses the Hartung-Knapp adjustment, so their intervals can differ slightly.") else
+        if (any(models_to_run$code == metaUI_code_multilevel)) "Effect-level and study-level models therefore use the same data, and the multilevel model is equivalent to a standard random-effects model (REML)." else
           "Effect-level and study-level models therefore use the same data.") else
-      paste0("Effects from the same study are assumed to correlate at ", correlation_dependent, ". ",
-      if (aggregation_method[1] == "first") "Study-level models use only the first selected effect from each study; the multilevel model uses the correlation for the sampling errors, and RVE for its weights." else
-      if (aggregation_method[1] == "gls") "Study-level models use it to combine the effects within each study (inverse-covariance GLS average), the multilevel model for the sampling errors, and RVE for its weights." else
-      "Study-level models combine the effects within each study as an unweighted average (Borenstein et al., 2009) and use this correlation for its sampling variance. The multilevel model uses it for the sampling errors, and RVE for its weights.",
-      " Effect-level models (by default multilevel and RVE) use every selected effect. Studies are assumed independent.")
+      paste0("Sampling errors within the same study are assumed to correlate at &rho; = ", correlation_dependent, ", and studies are assumed independent. Effect-level models use every selected effect, while study-level models ",
+      if (aggregation_method[1] == "first") "use the first selected effect per study." else
+      if (aggregation_method[1] == "gls") "combine effects per study using an inverse-covariance GLS average." else
+      "combine effects per study using an unweighted average (Borenstein et al., 2009).")
     gls_note <- if (anyDuplicated(df_filtered()$metaUI__study_id) && aggregation_method[1] == "gls")
       metaUI_gls_note(attr(df_agg(), "metaUI_aggregation_diagnostics")) else ""
-    tagList(tags$h4("Scale, direction and dependence"), tags$p(HTML(scale_text)), tags$p(direction_text), tags$p(dependence_text),
+    tagList(tags$h4("Scale, direction and dependence"), if (nzchar(scale_text)) tags$p(HTML(scale_text)), tags$p(HTML(direction_text)), tags$p(HTML(dependence_text)),
       if (nzchar(gls_note)) tags$p(class = "metaui-note metaui-warning-text", gls_note))
   })
 
@@ -1467,7 +1455,7 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
       escape = setdiff(names(out), c("URL", ref_col, "metaUI__ref_title", "metaUI__details")), # URL and ref_col escaped in render/HTML above
       caption = tags$caption(
         style = "caption-side: bottom; text-align: left; margin: 8px 0;",
-        HTML(paste0(if (view != "effects") paste0("One row per ", if (view == "sources") "source" else "study", ". Values that differ between its effects show their range, or \u201cseveral\u201d. "), "Effect size: ", metaUI_label_html(metaUI_eff_size_type_label), "."))
+        HTML(paste0(if (view != "effects") paste0("Where a ", if (view == "sources") "source\u2019s" else "study\u2019s", " effects differ, cells show their range or \u201cseveral\u201d. "), "Effect size: ", metaUI_label_html(metaUI_eff_size_type_label), "."))
       )
     )
     table
@@ -1486,10 +1474,17 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     # The finding states a failed fit once; nothing else is shown then.
     model <- tryCatch(moderator_model(), error = function(e) NULL)
     if (is.null(model) || isTRUE(model$constant)) shiny::htmlOutput("moderation_text")
-    else if (is.numeric(df_filtered()[[input$moderator]])) div(class = "metaui-moderation-grid",
-      div(shiny::htmlOutput("moderation_text"), shiny::htmlOutput("moderation_table")),
-      div(shinycssloaders::withSpinner(plotly::plotlyOutput("moderation_plot", height = 340)),
-        p(class = "metaui-note metaui-key", "Dots: selected effects, larger when more precise; whole-number moderators are spread slightly so that dots do not stack. Line and band: the moderator model named above, with its 95% CI.")))
+    else if (is.numeric(df_filtered()[[input$moderator]])) {
+      mod_vals <- df_filtered()[[input$moderator]]
+      mod_vals <- mod_vals[is.finite(mod_vals)]
+      is_whole <- length(mod_vals) > 0L && all(mod_vals == round(mod_vals))
+      div(class = "metaui-moderation-grid",
+        div(shiny::htmlOutput("moderation_text"), shiny::htmlOutput("moderation_table")),
+        div(shinycssloaders::withSpinner(plotly::plotlyOutput("moderation_plot", height = 340)),
+          p(class = "metaui-note metaui-key", paste0("Dots show selected effects, sized by precision",
+            if (is_whole) " and jittered horizontally to avoid overlap" else "",
+            ". The line and shaded band show the fitted model and its 95% CI."))))
+    }
     else div(class = "metaui-moderation-wide", shiny::htmlOutput("moderation_text"), shiny::htmlOutput("moderation_table"))
   })
 
@@ -1577,35 +1572,34 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     df <- metaUI_moderator_rows(df, moderator)
     # A moderator with one value has nothing to fit, test or draw.
     if (length(unique(stats::na.omit(df[[moderator]]))) < 2L)
-      return(list(constant = TRUE, moderation_text = HTML(paste0('<p class="metaui-moderation-finding">The selected effects do not vary on <b>', htmltools::htmlEscape(name), '</b>, so its relationship with the effect sizes cannot be tested. Widen the selection to test it.</p>'))))
+      return(list(constant = TRUE, moderation_text = HTML(paste0('<p class="metaui-moderation-finding"><b>', htmltools::htmlEscape(name), '</b> does not vary in this selection, so moderation cannot be tested.</p>'))))
     numeric <- is.numeric(df[[moderator]])
     studies <- length(unique(df$metaUI__study_id))
     # A line through two studies fits them exactly: nothing is left to estimate its uncertainty.
     if (numeric && length(unique(df$metaUI__study_id[!is.na(df[[moderator]])])) < 3L)
       return(list(constant = TRUE, moderation_text = HTML(paste0('<p class="metaui-moderation-finding">Only ', studies, if (studies == 1L) " study has" else " studies have",
-        ' a value for <b>', htmltools::htmlEscape(name), '</b> in this selection; a linear relationship needs at least three. Widen the selection to test it.</p>'))))
+        ' values for <b>', htmltools::htmlEscape(name), '</b>; testing a linear relationship requires at least three.</p>'))))
     fitted <- metaUI_moderator_fit(df, moderator, moderator_primary, correlation_dependent, start)
     model_sig <- fitted$model
     # Denominator degrees of freedom from the small-sample correction are not whole numbers.
     df_text <- function(x) if (abs(x - round(x)) < 1e-8) format(round(x)) else formatC(x, format = "f", digits = 1)
     moderation_text <- if (fitted$omnibus) paste0('<p class="metaui-moderation-finding"><b>', htmltools::htmlEscape(name), "</b> is <b>", if (model_sig[["QMp"]] < .05) "a" else "not a",
-      " significant", if (numeric) " linear" else "", " moderator</b> at the 5% level: <span class='metaui-nowrap'><i>F</i>(", df_text(model_sig[["QMdf"]][1]), ", ", df_text(model_sig[["QMdf"]][2]), ")\u00a0=\u00a0",
+      " significant", if (numeric) " linear" else "", " moderator</b>: <span class='metaui-nowrap'><i>F</i>(", df_text(model_sig[["QMdf"]][1]), ", ", df_text(model_sig[["QMdf"]][2]), ")\u00a0=\u00a0",
       formatC(model_sig[["QM"]], format = "f", digits = 2), ", <i>p</i>\u00a0", sub(" ", "\u00a0", fmt_p(model_sig[["QMp"]])), "</span>.</p>") else
-      paste0('<p class="metaui-moderation-finding">No overall test could be computed for <b>', htmltools::htmlEscape(name), "</b> in this selection",
-        if (!is.null(fitted$reason)) paste0(": ", fitted$reason) else if (numeric) "" else ", usually because some categories hold too few studies",
-        if (numeric) "." else ". Compare the levels\u2019 estimates below.", "</p>")
+      paste0('<p class="metaui-moderation-finding">No overall test could be computed for <b>', htmltools::htmlEscape(name), "</b>",
+        if (!is.null(fitted$reason)) paste0(": ", fitted$reason) else if (numeric) "" else " (likely too few studies in some categories)", ".</p>")
     # Which model the test extends, and how its inference allows (or need not allow) for dependent effects.
     few_df <- fitted$omnibus && model_sig[["QMdf"]][2] < 4
-    moderation_text <- paste0(moderation_text, '<p class="metaui-note">', "Tested in ",
-      if (fitted$method == "knha") "the random-effects model (REML) with the Hartung-Knapp adjustment, as on the Summary: each study contributes one effect, so there is no dependence to allow for." else paste0(
-        if (fitted$working == "primary") paste0("the primary model (", htmltools::htmlEscape(metaUI_primary_label(primary_model, primary_model, primary_note)), ")") else "the random-effects multilevel model",
-        if (fitted$robust) " with cluster-robust standard errors by study (CR2)." else
-          ". Cluster-robust standard errors could not be computed for this selection, so the test is model-based and can be too liberal when effects from the same study are dependent."),
-      if (few_df) paste0(" Its small-sample degrees of freedom are below 4, which happens when ", if (numeric) "few studies enter the test" else "categories hold few studies", ", so the test has little power and its p-value is rough.") else "", "</p>")
+    moderation_text <- paste0(moderation_text, '<p class="metaui-note">', "Model: ",
+      if (fitted$method == "knha") "REML random-effects with Hartung-Knapp adjustment (one effect per study)." else paste0(
+        if (fitted$working == "primary") paste0(htmltools::htmlEscape(metaUI_primary_label(primary_model, primary_model, primary_note)), " (primary)") else "random-effects multilevel model",
+        if (fitted$robust) ", with cluster-robust standard errors by study (CR2)." else
+          ". Cluster-robust standard errors could not be computed for this selection, so the test is model-based and may be too liberal with dependent effects."),
+      if (few_df) " Small-sample degrees of freedom are below 4, so power is low and the p-value is approximate." else "", "</p>")
     if (nrow(df) < total) moderation_text <- paste0(moderation_text, '<p class="metaui-note">', format(nrow(df), big.mark = ","), " of ", format(total, big.mark = ","),
-      " selected effects have a value for ", htmltools::htmlEscape(name), " and enter this test; effects without one are left out.</p>")
+      " selected effects have values for ", htmltools::htmlEscape(name), " and are included in this test.</p>")
     if (studies < 10) moderation_text <- paste0(moderation_text, '<p class="metaui-note metaui-warning-text">Only ', studies, if (studies == 1) " study enters" else " studies enter",
-      " this test, so it has little power and its intervals are rough. Treat the result as a description of these studies.</p>")
+      " this test, so power is low and intervals are approximate.</p>")
     model <- model_sig
     out <- if (numeric) list(constant = FALSE, moderation_text = HTML(moderation_text), b = as.numeric(model$b),
       ci.lb = as.numeric(model$ci.lb), ci.ub = as.numeric(model$ci.ub)) else {
@@ -1618,10 +1612,11 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
         single <- levels$studies < 2L
         if (any(weak)) {
           levels$ci.lb[weak] <- NA_real_; levels$ci.ub[weak] <- NA_real_
-          moderation_text <- paste0(moderation_text, '<p class="metaui-note">', sum(weak), if (sum(weak) == 1L) " category holds" else " categories hold",
-            " too few studies for a reliable cluster-robust interval (fewer than 4 small-sample degrees of freedom), so ", if (sum(weak) == 1L) "it shows" else "they show", " only ", if (sum(weak) == 1L) "its estimate." else "their estimates.",
-            if (any(single) && fitted$omnibus) paste0(" ", if (sum(single) == 1L) "The category with a single study is" else paste("The", sum(single), "categories with a single study are"),
-              " left out of the overall test, which compares the categories with at least two studies.") else "", "</p>")
+          if (any(single) && fitted$omnibus) {
+            moderation_text <- paste0(moderation_text, '<p class="metaui-note">',
+              if (sum(single) == 1L) "1 single-study category is" else paste(sum(single), "single-study categories are"),
+              " excluded from the overall test.</p>")
+          }
         }
       }
       list(constant = FALSE, moderation_text = HTML(moderation_text), b = levels$b, levels = levels$level, ci.lb = levels$ci.lb, ci.ub = levels$ci.ub, studies = levels$studies)
@@ -1633,8 +1628,8 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
       grid <- seq(min(x, na.rm = TRUE), max(x, na.rm = TRUE), length.out = 40)
       out$grid <- tryCatch(cbind(as.data.frame(stats::predict(model, newmods = grid))[c("pred", "ci.lb", "ci.ub")], mod = grid), error = fail)
       if (is.null(out$centre) || is.null(out$grid) || !all(is.finite(c(out$centre$ci.lb, out$centre$ci.ub))))
-        return(list(constant = TRUE, moderation_text = HTML(paste0('<p class="metaui-moderation-finding">The linear relationship with <b>', htmltools::htmlEscape(name),
-          '</b> could not be estimated for this selection: too few studies, or too little spread in their values. Widen the selection to test it.</p>'))))
+        return(list(constant = TRUE, moderation_text = HTML(paste0('<p class="metaui-moderation-finding">Could not estimate a linear relationship with <b>', htmltools::htmlEscape(name),
+          '</b> (likely too few studies or insufficient spread).</p>'))))
     }
     out
   }
@@ -1717,10 +1712,10 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
         # The intercept would be the effect at a moderator value of 0, often far outside the data; the mean is inside it.
         { shown <- at_mean
           digits <- metaUI_digits(shown[2], shown[3]); value <- function(v) metaUI_minus(formatC(v, format = "f", digits = digits))
-          row(paste0("Effect at the mean ", htmltools::htmlEscape(sub("^metaUI__filter_", "", input$moderator)), " (", stat(mean(x, na.rm = TRUE)), ") [95% CI]"),
-            paste0(value(shown[1]), " [", value(shown[2]), ", ", value(shown[3]), "]")) }, row(paste0("Slope, per unit of ", htmltools::htmlEscape(sub("^metaUI__filter_", "", input$moderator)), fisher, " [95% CI]"), slope_text(model$b[2], model$ci.lb[2], model$ci.ub[2])), row("<i>k</i>", format(sum(!is.na(x)), big.mark = ",")),
-        row("Moderator mean (SD)", paste0(stat(mean(x, na.rm = TRUE)), " (", stat(stats::sd(x, na.rm = TRUE)), ")")),
-        row("Moderator range", range_text), "</tbody></table>", metaUI_truncation_note(at_mean)))
+          row(paste0("Effect at mean ", htmltools::htmlEscape(sub("^metaUI__filter_", "", input$moderator)), " (", stat(mean(x, na.rm = TRUE)), ") [95% CI]"),
+            paste0(value(shown[1]), " [", value(shown[2]), ", ", value(shown[3]), "]")) }, row(paste0("Slope per unit of ", htmltools::htmlEscape(sub("^metaUI__filter_", "", input$moderator)), fisher, " [95% CI]"), slope_text(model$b[2], model$ci.lb[2], model$ci.ub[2])), row("<i>k</i>", format(sum(!is.na(x)), big.mark = ",")),
+        row("Mean (SD)", paste0(stat(mean(x, na.rm = TRUE)), " (", stat(stats::sd(x, na.rm = TRUE)), ")")),
+        row("Range", range_text), "</tbody></table>", metaUI_truncation_note(at_mean)))
     }
     levels <- model$levels
     counts <- table(x)
@@ -1791,17 +1786,18 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     req(!is.na(het$Q_p))
     # A non-significant Q is not evidence of no variation: with few studies the test has little power.
     fit_scale <- metaUI_scale(df$metaUI__es_type[1])$fit
-    single <- startsWith(het$components, "Between studies only")
-    tau <- if (is.finite(het$total_variance)) paste0(" The typical spread of true effects is &tau; = ", formatC(sqrt(het$total_variance), format = "f", digits = 2),
-      if (nzchar(fit_scale)) paste0(" on the ", fit_scale, " scale") else "", if (single) " (the square root of &tau;<sup>2</sup> below)." else " (the square root of the total &sigma;<sup>2</sup> below).") else ""
-    # I^2 is a share, not an amount, so the sentence points back to tau and the prediction interval.
-    i2 <- if (is.finite(het$I2)) paste0(" <i>I</i><sup>2</sup> = ", round(het$I2), "%: that share of the variation in the observed effects reflects real differences between ",
-      if (single) "studies" else "effects", " rather than sampling error. <i>I</i><sup>2</sup> is a share, not an amount: it approaches 100% when studies are large, even if true effects differ little, so &tau; (and, where the Summary gives one, the prediction interval) shows better how much effects differ.") else ""
-    reading <- if (het$Q_p < .05) paste0("Effects vary <b>more</b> than sampling error alone would predict (<i>Q</i> test, <i>p</i> ", fmt_p(het$Q_p), ").") else
-      paste0("The <i>Q</i> test does not detect more variation than sampling error would produce (<i>p</i> ", fmt_p(het$Q_p), "); with few studies it has little power to do so.")
-    tagList(p(class = "metaui-reading", HTML(paste0(reading, tau, i2))),
-      p(class = "metaui-note", if (!is.null(primary_model) && !source$primary) paste0("From the ", source$model, "; the primary model, ", metaUI_primary_label(primary_model, primary_model, primary_note), ", does not report these variance components.")
-        else paste0("From the ", source$model, ".")))
+    tau_val <- if (is.finite(het$total_variance)) paste0("&tau; = ", formatC(sqrt(het$total_variance), format = "f", digits = 2),
+      " (estimated SD of true effects", if (nzchar(fit_scale)) paste0(", on the ", fit_scale, " scale") else "", ")") else ""
+    i2_val <- if (is.finite(het$I2)) paste0("<i>I</i><sup>2</sup> = ", round(het$I2), "%") else ""
+    stats_part <- paste(c(tau_val, i2_val)[nzchar(c(tau_val, i2_val))], collapse = " and ")
+    reading <- if (het$Q_p < .05) paste0("Effects vary <b>significantly more</b> than sampling error alone predicts (<i>Q</i> test, <i>p</i> ", fmt_p(het$Q_p), ")",
+      if (nzchar(stats_part)) paste0(", with ", stats_part) else "", ".") else
+      paste0("The <i>Q</i> test does not detect variation beyond sampling error (<i>p</i> ", fmt_p(het$Q_p), "; power is low with few studies)",
+      if (nzchar(stats_part)) paste0(", with ", stats_part) else "", ".")
+    note <- paste0(if (nzchar(i2_val)) "<i>I</i><sup>2</sup> is a proportion of observed variance and rises with study size; judge absolute spread by &tau; or the prediction interval. " else "",
+      if (!is.null(primary_model) && !source$primary) paste0("Based on the ", htmltools::htmlEscape(source$model), " (the primary model, ", htmltools::htmlEscape(metaUI_primary_label(primary_model, primary_model, primary_note)), ", does not report these variance components).")
+      else paste0("Based on the ", htmltools::htmlEscape(source$model), "."))
+    tagList(p(class = "metaui-reading", HTML(reading)), p(class = "metaui-note", HTML(note)))
   })
 
   output$heterogeneity <- renderTable({
@@ -1824,6 +1820,7 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     # The random-effects model (one effect per study) has a single variance, tau^2, and no within-study part.
     if (startsWith(het[[6]], "Between studies only")) { het <- het[-(2:3)]; names(het)[1] <- paste0("&tau;<sup>2</sup> between studies", scale) }
     het <- cbind(het[seq_len(ncol(het) - 3L)], stats::setNames(data.frame(i2), "<i>I</i><sup>2</sup>"), het[ncol(het) - 2:0])
+    if (!startsWith(as.character(het[["Variance components"]]), "Split not identified")) het[["Variance components"]] <- NULL
     metaUI_statistics_rows(het)
   }, colnames = FALSE, sanitize.text.function = function(x) x, align = "lr")
 
@@ -1888,7 +1885,7 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     position <- match(name, order)
     req(!is.na(position))
     pages <- ceiling(length(order) / 50L)
-    p(class = "metaui-note metaui-forest-found", paste0(name, if (pages > 1L) paste0(" is on page ", ceiling(position / 50L), " of ", pages, ", marked") else " is marked", " in the table below."))
+    p(class = "metaui-note metaui-forest-found", paste0(name, " is highlighted", if (pages > 1L) paste0(" on page ", ceiling(position / 50L), " of ", pages) else " in the table below", "."))
   })
   forest_studies <- reactive(metaUI_truncate(metaUI_forest_studies(df_agg()), value_bounds, width = TRUE))
   forest_details <- reactive(metaUI_effect_details(df_filtered()))
@@ -1958,11 +1955,11 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
   })
 
   output$funnel_key <- renderUI({
-    p(class = "metaui-note metaui-key", HTML(paste0("Shaded regions: <i>p</i> &lt; .05 against ", if (ratio_scale) "a ratio of 1" else "zero", ". Vertical dashed line: the random-effects estimate from the study-level effects shown here (",
+    p(class = "metaui-note metaui-key", HTML(paste0("The vertical dashed line shows the study-level random-effects estimate (",
       metaUI_minus(round_(metaUI_show(as.numeric(meta_agg()$b), bias_agg()), metaUI_digits(meta_agg()$ci.lb, meta_agg()$ci.ub))), ")",
-      if (!is.null(primary_model)) paste0(", which can differ from the primary estimate on the Summary, from the ", htmltools::htmlEscape(metaUI_primary_label(primary_model, primary_model, primary_note))) else "", ". Sloping dashed lines: where 95% of studies with that standard error would fall if they all estimated this effect; they widen as studies get smaller.",
-      if (bias_agg()$metaUI__es_type[1] == "ZCOR") " Positions follow the Fisher <i>z</i> scale, on which standard errors do not depend on the effect, so the <i>r</i> ticks are unevenly spaced." else
-      if (ratio_scale) " Positions follow the log scale, on which the standard errors are measured, so the ratio ticks are unevenly spaced." else "")))
+      if (!is.null(primary_model)) paste0(", which may differ from the primary Summary estimate of the ", htmltools::htmlEscape(metaUI_primary_label(primary_model, primary_model, primary_note))) else "", ".",
+      if (bias_agg()$metaUI__es_type[1] == "ZCOR") " Points are plotted on the Fisher <i>z</i> scale, so <i>r</i> ticks are unevenly spaced." else
+      if (ratio_scale) " Points are plotted on the log scale, so ratio ticks are unevenly spaced." else "")))
   })
 
   output$funnel <- renderPlot({
@@ -1974,8 +1971,8 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
 
   output$bias_power_note <- renderUI({
     studies <- length(unique(df_filtered()$metaUI__study_id))
-    if (studies < 10L) p(class = "metaui-note metaui-warning-text", paste0("Only ", studies, if (studies == 1L) " study" else " studies",
-      " in this selection: these tests have very little power, and Egger\u2019s test is usually not recommended below 10 studies."))
+    if (studies < 10L) p(class = "metaui-note metaui-warning-text", paste0("With only ", studies, if (studies == 1L) " study" else " studies",
+      ", power is very low (Egger\u2019s test is not recommended below 10 studies)."))
   })
 
   eggers_fit <- reactive({
@@ -1987,7 +1984,7 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     eggers <- eggers_fit()
     req(!inherits(eggers, "error"), !is.null(eggers$estimate), is.finite(eggers$p.value))
     p(class = "metaui-reading", HTML(paste0("Funnel plot asymmetry is <b>", if (eggers$p.value < .05) "" else "not ",
-      "significant</b> at the 5% level: <i>t</i>\u00a0=\u00a0", metaUI_minus(round_(eggers$statistic, 3)), ", <i>p</i>\u00a0", sub(" ", "\u00a0", fmt_p(eggers$p.value)), ".")))
+      "statistically significant</b> (<i>t</i>\u00a0=\u00a0", metaUI_minus(round_(eggers$statistic, 3)), ", <i>p</i>\u00a0", sub(" ", "\u00a0", fmt_p(eggers$p.value)), ").")))
   })
 
   output$eggers <- renderTable({
@@ -2008,14 +2005,28 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
 
   # PCURVE ------------------------------------------------------------------
 
+  bias_effect_selection <- reactive(if (identical(input$bias_effect_selection, "last")) "last" else "first")
+
+  output$pcurve_selection <- renderUI({
+    df <- df_filtered()
+    multi <- anyDuplicated(df$metaUI__study_id) > 0L
+    scale <- as.character(df$metaUI__es_type[1])
+    p(class = "metaui-note", HTML(paste0(
+      if (multi) paste0("Uses the ", bias_effect_selection(), " effect per study, evaluated") else "Evaluated",
+      " with normal Wald statistics rather than reported <i>p</i>-values; zero and opposite-direction effects are excluded.",
+      if (scale %in% c("ZCOR", "COR")) " For correlations these are computed on Fisher\u2019s <i>z</i>."
+      else if (scale %in% c("OR", "RR")) " For ratios these are computed on the log scale, and effects at no difference (a ratio of 1) count as zero." else ""
+    )))
+  })
+
   # Phone-width p-curves show their notes and test results as text below the plot.
   pcurve_notes <- reactiveVal(NULL)
   output$pcurve_reading <- renderUI({
     notes <- pcurve_notes()
     req(notes)
-    p(class = "metaui-reading", HTML(if (identical(notes$present, "yes")) "The <i>p</i>-curve <b>indicates evidential value</b>: it is right-skewed, as expected when significant results reflect real effects rather than selective reporting alone."
-      else if (identical(notes$absent, "yes")) "The <i>p</i>-curve <b>indicates that evidential value is absent or inadequate</b>: it is flatter than expected at 33% power."
-      else "The <i>p</i>-curve is <b>inconclusive</b>: it neither shows clear right skew nor rejects 33% power."))
+    p(class = "metaui-reading", HTML(if (identical(notes$present, "yes")) "The <i>p</i>-curve <b>indicates evidential value</b> (right-skewed)."
+      else if (identical(notes$absent, "yes")) "The <i>p</i>-curve <b>indicates absent or inadequate evidential value</b> (flatter than 33% power)."
+      else "The <i>p</i>-curve is <b>inconclusive</b> (neither clearly right-skewed nor flatter than 33% power)."))
   })
   output$pcurve_notes <- renderUI({
     notes <- pcurve_notes()
@@ -2024,22 +2035,34 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     tagList(
       tags$table(class = "table metaui-custom metaui-pcurve-stats", tags$thead(tags$tr(tags$th("Curve"), tags$th("Test"), tags$th("Result"))),
         tags$tbody(lapply(seq_len(nrow(stats)), function(i) tags$tr(tags$td(HTML(stats$line[i])), tags$td(stats$test[i]), tags$td(HTML(stats$result[i])))))),
-      p(class = "metaui-note", HTML(gsub("<br */?>", " ", paste(notes$text, collapse = " ")))),
-      tags$details(class = "metaui-help", tags$summary("How to read these tests"), tags$p("Right-skew tests ask whether significant results cluster at very small p-values, as real effects produce. The full test uses every significant result; the half test only those below .025, which are harder to reach by selective reporting; the binomial test compares the share below .025 with the half expected without an effect. The 33% power tests ask whether the curve is flatter than studies with 33% power would produce, which would suggest evidential value is absent or inadequate.")))
+      p(class = "metaui-note", HTML(notes$counts)),
+      tags$details(class = "metaui-help", tags$summary("How to read these tests"), tags$p(HTML("Right-skew tests check whether significant results cluster at very small <i>p</i>-values: the full test uses all results with <i>p</i> &lt; .05, the half test uses only <i>p</i> &lt; .025, and the binomial test compares the share below .025 against the 50% expected under a flat null. Flatness tests check whether the curve is flatter than expected under 33% power (full, half, and binomial tests)."))))
   })
   output$pcurve <- renderPlot({
     plot_colours <- plot_palette() # light or dark, as the browser asks; downloads stay light
     pcurve_notes(NULL)
     df <- df_filtered()
-    selected <- tryCatch(metaUI_pcurve_data(df), error = function(e) e)
+    selected <- tryCatch(metaUI_pcurve_data(df, selection = bias_effect_selection()), error = function(e) e)
     validate(need(!inherits(selected, "error"), if (inherits(selected, "error")) paste("Not estimated:", metaUI_visitor_message(conditionMessage(selected))) else ""))
     # pcurve() draws as it computes; its drawing goes nowhere, the plot below uses its values.
     grDevices::pdf(NULL)
     result <- tryCatch(pcurve(selected, effect.estimation = FALSE, compact = TRUE, accent = plot_colours$accent), error = function(e) e, finally = grDevices::dev.off())
     validate(need(!inherits(result, "error"), if (inherits(result, "error")) paste("Not estimated:", metaUI_visitor_message(conditionMessage(result))) else ""))
-    pcurve_notes(list(stats = result$stats, text = c(result$notes, paste0(attr(selected, "direction_exclusions"), " further results were excluded because they ran against the expected direction.")),
+    ksig <- result$kAnalyzed
+    khalf <- result$kp0.25
+    kns <- result$kInput - ksig
+    kdir <- attr(selected, "direction_exclusions")
+    excl <- c(
+      if (kns > 0L) paste0(kns, " non-significant (<i>p</i>&nbsp;&ge;&nbsp;.05)"),
+      if (kdir > 0L) paste0(kdir, " zero or opposite-direction")
+    )
+    counts <- paste0("Includes ", ksig, if (ksig == 1L) " significant effect (" else " significant effects (", khalf, " with <i>p</i>&nbsp;&lt;&nbsp;.025)",
+      if (length(excl)) paste0("; excluded ", paste(excl, collapse = " and "), if ((kns + kdir) == 1L) " effect." else " effects.") else "; no effects excluded.")
+    pcurve_notes(list(stats = result$stats, counts = counts,
       present = result$EvidencePresent, absent = result$EvidenceAbsent))
-    metaUI_pcurve_plot(result$PlotData, plot_colours)
+    # The same size as the width and height functions below give the plot.
+    metaUI_pcurve_plot(result$PlotData, plot_colours, width = max(420, session$clientData$output_pcurve_width),
+      height = if (isTRUE(session$clientData$output_pcurve_width < 600)) 380 else 400)
   }, width = function() max(420, session$clientData$output_pcurve_width),
     height = function() if (isTRUE(session$clientData$output_pcurve_width < 600)) 380 else 400,
     alt = "P-curve: the share of significant p-values in each range, beside the shares expected with no effect and with 33% power. The text above gives the reading.")
@@ -2047,62 +2070,119 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
 
   # ZCURVE ------------------------------------------------------------------
 
+  output$zcurve_selection <- renderUI({
+    df <- df_filtered()
+    multi <- anyDuplicated(df$metaUI__study_id) > 0L
+    p(class = "metaui-note", HTML(paste0(
+      if (multi) paste0("Uses the ", bias_effect_selection(), " effect per study, evaluated") else "Evaluated",
+      " with normal Wald |<i>z</i>| statistics rather than reported <i>p</i>-values."
+    )))
+  })
+
+  zcurve_z <- reactive({
+    df <- metaUI_bias_data(df_filtered())
+    selected <- df[!duplicated(df$metaUI__study_id, fromLast = identical(bias_effect_selection(), "last")), , drop = FALSE]
+    abs(selected$metaUI__effect_size / selected$metaUI__se)
+  })
 
   zcurve_fit <- reactive({
-    df <- metaUI_bias_data(df_filtered())
-    selected <- df[!duplicated(df$metaUI__study_id), , drop = FALSE]
+    z <- zcurve_z()
     warnings <- new.env(parent = emptyenv())
     warnings$messages <- character()
     result <- tryCatch(withCallingHandlers(
-      zcurve::zcurve(abs(selected$metaUI__effect_size / selected$metaUI__se), bootstrap = FALSE),
+      zcurve::zcurve(z, bootstrap = FALSE),
       warning = function(w) { warnings$messages <- c(warnings$messages, conditionMessage(w)); invokeRestart("muffleWarning") }),
       error = function(e) e)
-    list(result = result, warnings = unique(warnings$messages))
+    list(result = result, warnings = unique(warnings$messages), bootstrapped = FALSE)
+  })
+
+  zcurve_boot <- reactiveVal(NULL)
+  observeEvent(list(df_filtered(), bias_effect_selection()), zcurve_boot(NULL))
+
+  observeEvent(input$zcurve_bootstrap, {
+    z <- zcurve_z()
+    old_seed <- if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) get(".Random.seed", envir = .GlobalEnv, inherits = FALSE) else NULL
+    on.exit({
+      if (is.null(old_seed)) {
+        if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) rm(".Random.seed", envir = .GlobalEnv)
+      } else {
+        assign(".Random.seed", old_seed, envir = .GlobalEnv)
+      }
+    }, add = TRUE)
+    set.seed(1L)
+    warnings <- new.env(parent = emptyenv())
+    warnings$messages <- character()
+    result <- withProgress(message = "Bootstrapping z-curve (500 resamples)", value = 0.5, {
+      tryCatch(withCallingHandlers(
+        zcurve::zcurve(z, bootstrap = 500L),
+        warning = function(w) { warnings$messages <- c(warnings$messages, conditionMessage(w)); invokeRestart("muffleWarning") }),
+        error = function(e) e)
+    })
+    if (!inherits(result, "error")) {
+      zcurve_boot(list(z = z, result = result, warnings = unique(warnings$messages), bootstrapped = TRUE))
+    }
+  })
+
+  zcurve_active <- reactive({
+    boot <- zcurve_boot()
+    if (!is.null(boot) && identical(boot$z, zcurve_z())) boot else zcurve_fit()
   })
 
   output$zcurve_warnings <- renderText({
-    value <- zcurve_fit()
+    value <- zcurve_active()
     paste(if (inherits(value$result, "error")) paste("Not estimated:", metaUI_visitor_message(conditionMessage(value$result))) else "",
           if (length(value$warnings)) paste(if (length(value$warnings) == 1L) "Warning:" else "Warnings:", gsub("EDR", "the expected discovery rate", paste(vapply(value$warnings, function(w)
             # zcurve gives this warning below 300 significant results; say so.
-            if (startsWith(w, "The z-curve method is meant for large samples")) paste0("Only ", value$result$N_sig, " of the tests are significant. Z-curve is meant for at least 300, so with fewer its expected discovery rate can be biased.") else w,
+            if (startsWith(w, "The z-curve method is meant for large samples")) paste0("Only ", value$result$N_sig, " tests are significant; z-curve recommends at least 300, so the expected discovery rate may be biased.") else w,
             character(1)), collapse = "; "), fixed = TRUE)) else "")
   })
 
   zcurve_summary <- reactive({
-    value <- zcurve_fit()
+    value <- zcurve_active()
     req(!inherits(value$result, "error"))
     plot <- metaUI_zcurve_plot(value$result, plot_colours)
     list(lines = attr(plot, "statistics"), top = max(ggplot2::layer_scales(plot)$x$get_limits()))
   })
 
   output$zcurve_reading <- renderUI({
-    value <- zcurve_fit()
+    value <- zcurve_active()
     lines <- zcurve_summary()$lines
     # The first number is the rate; a confidence interval may follow it.
     numbers <- function(i) as.numeric(regmatches(lines[i], gregexpr("[0-9]*[.][0-9]+", lines[i]))[[1]])
     percent <- function(x) paste0(round(100 * x), "%")
-    observed <- numbers(4); expected <- numbers(6)[1]; replicable <- numbers(8)[1]
-    verdict <- if (length(observed) < 3L) "" else if (expected < observed[2]) "This is below the observed rate\u2019s 95% CI, which suggests selective reporting."
-      else if (expected <= observed[3]) "This is within the observed rate\u2019s 95% CI, so it gives no clear sign of selective reporting."
-      else "This is above the observed rate\u2019s 95% CI, so it gives no sign of selective reporting."
-    # Below 300 significant results the expected rate can be biased, so the verdict is held back.
-    if (nzchar(verdict) && length(value$warnings)) verdict <- paste0(sub("\\.$", "", verdict), ", but with only ", value$result$N_sig, " significant results this comparison is unreliable.")
-    tagList(p(class = "metaui-reading", HTML(paste0("<b>", percent(observed[1]), "</b> of these tests are significant (observed discovery rate); without selective reporting, the fit expects <b>", percent(expected),
-      "</b> (expected discovery rate). ", verdict, " Of the significant results, an estimated <b>", percent(replicable), "</b> would be significant again in exact replications (expected replicability rate)."))),
-      p(class = "metaui-note", "The curve is fitted to the significant results only (z above 1.96); the bars below that are shown for comparison. The expected discovery rate is shown without an interval, so treat its comparison with the observed rate as a rough guide.",
-        # P-curve, where it applies, reports a power estimate for the same significant results.
-        if (!is.null(pcurve_notes())) " P-curve\u2019s power estimate above also concerns the significant results. It assumes they all have the same power, which overstates it when power varies; z-curve allows for this, so the two can differ." else ""))
+    observed <- numbers(4); expected <- numbers(6); replicable <- numbers(8)
+    has_boot <- isTRUE(value$bootstrapped) && length(expected) >= 3L
+    if (has_boot) {
+      verdict <- if (expected[3] < observed[1]) "its 95% CI lies below the observed rate, suggesting selective reporting."
+        else if (expected[2] > observed[1]) "its 95% CI lies above the observed rate, giving no sign of selective reporting."
+        else "its 95% CI includes the observed rate, giving no clear sign of selective reporting."
+      exp_text <- paste0("<b>", percent(expected[1]), "</b> (95% CI [", percent(expected[2]), ", ", percent(expected[3]), "]); ", verdict)
+      err_text <- paste0("<b>", percent(replicable[1]), "</b>", if (length(replicable) >= 3L) paste0(" (95% CI [", percent(replicable[2]), ", ", percent(replicable[3]), "])") else "")
+      note_ci <- "Fitted to significant results only (<i>z</i> &gt; 1.96); 95% CIs for expected rates use 500 bootstrap resamples (fixed seed)."
+    } else {
+      verdict <- if (length(observed) < 3L) "." else if (expected[1] < observed[2]) ", which is below the observed 95% CI and suggests selective reporting."
+        else if (expected[1] <= observed[3]) ", which is within the observed 95% CI and gives no clear sign of selective reporting."
+        else ", which is above the observed 95% CI and gives no sign of selective reporting."
+      exp_text <- paste0("<b>", percent(expected[1]), "</b>", verdict)
+      err_text <- paste0("<b>", percent(replicable[1]), "</b>")
+      note_ci <- "Fitted to significant results only (<i>z</i> &gt; 1.96). Bootstrap 95% CIs for the expected rates are skipped by default for speed; compute them below before relying on the comparison."
+    }
+    tagList(
+      p(class = "metaui-reading", HTML(paste0("<b>", percent(observed[1]), "</b> of tests are significant (observed discovery rate) compared with an expected discovery rate of ", exp_text,
+        " An estimated ", err_text, " of significant results would replicate (expected replicability rate)."))),
+      p(class = "metaui-note", HTML(paste0(note_ci,
+        if (!is.null(pcurve_notes())) " Unlike <i>p</i>-curve, z-curve allows power to vary across studies, so their power estimates may differ." else "")))
+    )
   })
 
   output$zcurve_statistics <- renderUI({
-    value <- zcurve_fit()
+    value <- zcurve_active()
     summary <- zcurve_summary()
     lines <- summary$lines
     # The package pairs each label with the value on the next line.
     labels <- c(sub(":$", "", lines[c(3, 5, 7)]))
     # Rates as percentages, as in the sentence above.
-    values <- gsub("  ", ", ", lines[c(4, 6, 8)])
+    values <- gsub(" ,", ", ", gsub("  ", ", ", lines[c(4, 6, 8)], fixed = TRUE), fixed = TRUE)
     values <- vapply(values, function(line) {
       found <- gregexpr("[0-9]*[.][0-9]+", line)
       regmatches(line, found) <- list(paste0(round(100 * as.numeric(regmatches(line, found)[[1]])), "%"))
@@ -2115,9 +2195,15 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
       lapply(seq_along(labels), function(i) tags$tr(tags$td(labels[i]), tags$td(class = "num", values[i])))))
   })
 
+  output$zcurve_bootstrap_ui <- renderUI({
+    value <- zcurve_active()
+    if (inherits(value$result, "error") || isTRUE(value$bootstrapped)) return(NULL)
+    div(class = "metaui-export-actions metaui-inline-actions", actionButton("zcurve_bootstrap", "Compute bootstrap 95% CIs (500 resamples)"))
+  })
+
   output$zcurve <- renderPlot({
     plot_colours <- plot_palette() # light or dark, as the browser asks; downloads stay light
-    value <- zcurve_fit()
+    value <- zcurve_active()
     # The reason is given under the heading.
     validate(need(!inherits(value$result, "error"), ""))
     metaUI_zcurve_plot(value$result, plot_colours, narrow = isTRUE(session$clientData$output_zcurve_width < 560))
@@ -2174,7 +2260,7 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     two <- function(x) metaUI_minus(formatC(x, format = "f", digits = 2))
     has_effect_lbl <- any(nzchar(details$effect_label))
     name_col_label <- if (has_effect_lbl) "Study & effect" else "Study"
-    tags$details(class = "metaui-help", tags$summary(paste0("List the ", nrow(flagged), if (nrow(flagged) == 1L) " effect" else " effects", " beyond 1.5 IQR")),
+    tags$details(class = "metaui-help", tags$summary(paste0(nrow(flagged), if (nrow(flagged) == 1L) " effect" else " effects", " beyond 1.5 IQR")),
       div(class = "metaui-scroll", tags$table(class = "table metaui-custom metaui-stats metaui-outliers metaui-stack metaui-stack-named",
         tags$thead(tags$tr(tags$th(name_col_label), if (has_n) tags$th(class = "num", HTML("<i>N</i>")), tags$th(class = "num", "Effect"), tags$th(class = "num", "95% CI"), tags$th(class = "num", HTML("<i>z</i>")), tags$th("Details"))),
         # Rows as one vectorised string: building hundreds of rows tag by tag is slow.
@@ -2187,7 +2273,7 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
           '<td data-label="Details"><button type="button" class="metaui-outlier-detail-btn" data-outlier-idx="', seq_len(nrow(flagged)) - 1L,
           '" aria-expanded="false" aria-label="', htmltools::htmlEscape(paste("Show full details for", details$title), attribute = TRUE), '">Details</button></td></tr>',
           collapse = ""))))),
-      p(class = "metaui-note", "95% CI: the effect\u2019s normal sampling interval, without shrinkage. A wide interval marks an imprecise estimate; a narrow one far from the rest is more likely to matter."))
+      p(class = "metaui-note", "Intervals are unshrunk normal 95% sampling intervals."))
   })
 
   # LEAVE ONE STUDY OUT -----------------------------------------------------
@@ -2330,10 +2416,7 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
   observeEvent(input$loo_all_bottom, loo_show_all(FALSE))
   output$loo_heading <- renderUI({
     unit <- loo_units()$unit
-    tagList(
-      tags$h3(paste0("How much does the average change without one ", unit, "?")),
-      p(class = "metaui-note", paste0("The average effect with each ", unit, " left out in turn, largest change first."))
-    )
+    tags$h3(paste0("Leave-one-", unit, "-out sensitivity"))
   })
   output$loo_panel <- renderUI({
     result <- loo_result()
@@ -2361,12 +2444,12 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     all_label <- if (unit == "source") paste0("all ", format(count, big.mark = ","), " sources (", format(studies, big.mark = ","), " studies)") else paste("all", format(studies, big.mark = ","), "studies")
     reading <- if (!any(estimated)) paste("The model could not be estimated without any single", unit, "so this check is not available for this selection.") else paste0(
       if (length(failed)) paste0("Without ", if (length(failed) == 1L) paste("one", unit) else paste(length(failed), units), " the model could not be estimated (listed below); what follows covers the other ", format(sum(estimated), big.mark = ","), ". ") else "",
-      "Leaving out one ", unit, " at a time, the estimate ranges from <b>", fmt(min(table$es[estimated])), "</b> to <b>", fmt(max(table$es[estimated])),
-      "</b>; with ", all_label, " it is ", fmt(full[["es"]]), ". Leaving out ", htmltools::htmlEscape(top$study), " changes it most, by ", signed(top$change),
-      if (is.finite(top$change_se)) paste0(" (", signed(top$change_se, 2L), " standard errors of the estimate with all ", units, ")") else "", ".")
+      "Estimates range from <b>", fmt(min(table$es[estimated])), "</b> to <b>", fmt(max(table$es[estimated])),
+      "</b> (", all_label, ": ", fmt(full[["es"]]), "). Leaving out ", htmltools::htmlEscape(top$study), " shifts the estimate most, by ", signed(top$change),
+      if (is.finite(top$change_se)) paste0(" (", signed(top$change_se, 2L), " SE)") else "", ".")
     significance <- sum(table$significance_changes, na.rm = TRUE)
     reading <- paste(reading, if (!is.finite(full[["LCL"]]) || !any(estimated)) "" else if (!significance) paste0("No single ", unit, " changes whether the ", ci, " ", if (excludes) "excludes" else "includes", " ", null, ".") else
-      paste0("Leaving out ", if (significance == 1L) paste("<b>one</b>", unit) else paste0("<b>", significance, "</b> ", units), " (each on its own) makes the ", ci, " ", if (excludes) "include" else "exclude", " ", null, ": marked below."),
+      paste0("Leaving out ", if (significance == 1L) paste("<b>one</b>", unit) else paste0("<b>", significance, "</b> ", units), " (each on its own) makes the ", ci, " ", if (excludes) "include" else "exclude", " ", null, " (marked below)."),
       # Benchmarks: with variances held fixed, intervals ending near 0 are sometimes marked differently than after refits,
       # in both directions. Said only when some interval ends within a tenth of its width of no effect
       # (computed intervals, before truncation at -1 or 1, so clipped intervals are not judged too narrow).
@@ -2376,7 +2459,7 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
       b <- metaUI_loo_bound(bound, ratio)
       reading <- paste(reading, if (!crossing) paste0("No single ", unit, " moves the estimate across ", b$label, ".") else
         paste0("Leaving out ", if (crossing == 1L) paste("one", unit) else paste(crossing, units), " moves the estimate ", if (b$outside(full[["es"]])) "within" else b$beyond, " ", b$label,
-          if (crossing > 10L) " (the 10 that move it most are marked below; show all to see every one)." else "."))
+          if (crossing > 10L) " (the 10 largest shifts are marked below; show all to see every one)." else "."))
     }
     # How the spread of true effects changes: only refits re-estimate it. The prediction interval where
     # the model gives one (display scale), otherwise tau (fitting scale).
@@ -2387,28 +2470,25 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
       if (all(is.finite(pi_full)) && !is.null(table$PI_LCL) && any(is.finite(table$PI_LCL))) {
         width <- result$table$PI_UCL - result$table$PI_LCL
         most <- which.max(abs(width - diff(pi_computed)))
-        paste0("With all ", units, ", the ", prediction_level, "% prediction interval (where true effects are expected to lie) is [", fmt(pi_full[1]), ", ", fmt(pi_full[2]),
-          "]. Leaving out one ", unit, " at a time, its width ranges from ", fmt(min(width, na.rm = TRUE)), " to ", fmt(max(width, na.rm = TRUE)), " (all ", units, ": ", fmt(diff(pi_computed)),
-          "); leaving out ", htmltools::htmlEscape(table$study[most]), " changes it most, to [", fmt(table$PI_LCL[most]), ", ", fmt(table$PI_UCL[most]), "].")
+        paste0("The ", prediction_level, "% prediction interval is [", fmt(pi_full[1]), ", ", fmt(pi_full[2]),
+          "] (width ", fmt(diff(pi_computed)), "). Across omissions its width ranges from ", fmt(min(width, na.rm = TRUE)), " to ", fmt(max(width, na.rm = TRUE)),
+          ", changing most without ", htmltools::htmlEscape(table$study[most]), " to [", fmt(table$PI_LCL[most]), ", ", fmt(table$PI_UCL[most]), "].")
       } else if (isTRUE(is.finite(result$full[["tau"]])) && !is.null(table$tau) && any(is.finite(table$tau)))
-        paste0("The SD of true effects (&tau;, on the fitting scale) is ", fmt(result$full[["tau"]]), " with all ", units, " and ranges from ", fmt(min(table$tau, na.rm = TRUE)), " to ", fmt(max(table$tau, na.rm = TRUE)), " leaving out one ", unit, " at a time.")
-      else "This model gives neither a prediction interval nor &tau;, so how the spread of true effects changes is not shown."
+        paste0("The SD of true effects (&tau;, on the fitting scale) is ", fmt(result$full[["tau"]]), " overall and ranges from ", fmt(min(table$tau, na.rm = TRUE)), " to ", fmt(max(table$tau, na.rm = TRUE)), " across omissions.")
+      else ""
     }
     sources <- "metaUI__article_label" %in% names(df)
     model_note <- paste0(if (!is.null(result$problem)) paste0(result$problem, " ") else "",
-      "From the ", htmltools::htmlEscape(result$model), if (result$primary) ", the primary model chosen by the authors" else "", ".",
-      if (!is.null(result$why)) paste0(" The primary model, ", htmltools::htmlEscape(metaUI_primary_label(primary_model, primary_model, primary_note)), ", is not used here because ", htmltools::htmlEscape(result$why), ".") else "",
-      if (result$refit) paste0(" Each row refits the model without that ", unit, ".") else paste0(" Each row recomputes the estimate without that ", unit, ", with the variation between and within studies held at its value for all studies (see below).",
-        # Benchmarks on 8 to 120 studies: below about 30, holding the variances fixed often misranks studies.
-        if (studies < loo_few_studies) " With so few studies, this can misstate how much one study matters; a refit gives exact values." else "",
-        " Holding the variation fixed also means this does not show how the spread of true effects changes; a refit would."),
-      if (unit == "source") " Leaving out a source removes every study it reports; studies from different sources can still be related." else
-        paste0(" Leaving out one study at a time does not show whether several related studies together drive the result", if (sources) "; leave out one source to check studies reported together." else "."))
+      "Based on the ", htmltools::htmlEscape(result$model), if (result$primary) " (primary model)" else "", ".",
+      if (!is.null(result$why)) paste0(" The primary model (", htmltools::htmlEscape(metaUI_primary_label(primary_model, primary_model, primary_note)), ") is not used because ", htmltools::htmlEscape(result$why), ".") else "",
+      if (result$refit) paste0(" Each row refits the model without that ", unit, ".") else paste0(" Uses a fast approximation holding variance components fixed; refit for exact intervals near ", null, " and heterogeneity changes.",
+        if (studies < loo_few_studies) " With few studies, refitting is recommended for exact rankings." else ""),
+      if (unit == "source") " Dropping a source removes all of its studies." else if (sources) " Switch to source-level above to test studies reported together." else "")
     minutes <- function(s) if (s < 90) paste(max(5, 5 * round(s / 5)), "seconds") else paste(round(s / 60), "minutes")
     refit_offer <- if (!result$refit && is.finite(result$estimate) && result$estimate <= loo_longest_seconds)
       div(class = "metaui-export-actions metaui-loo-actions", actionButton("loo_refit", paste0("Refit ", if (identical(result$refit_model, result$model)) "the model" else result$refit_model, " without each ", unit, " (about ", minutes(result$estimate), ")")))
       else if (!result$refit && is.finite(result$estimate) && result$estimate > loo_longest_seconds)
-      p(class = "metaui-note", paste0("Refitting the model without each ", unit, " would take about ", minutes(result$estimate), ", so it is not offered here."))
+      p(class = "metaui-note", paste0("Full refits would take about ", minutes(result$estimate), ", so they are not offered here."))
     tagList(
       p(class = "metaui-reading", HTML(reading)),
       if (nzchar(spread)) p(class = "metaui-reading", HTML(spread)),
@@ -2422,12 +2502,7 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
         actionButton("loo_all_bottom", "Show the largest changes")),
       refit_offer,
       tags$details(class = "metaui-help", tags$summary("How this is computed"),
-        tags$p(paste0("Each row leaves out one ", unit, ", with all its effects, and estimates the average effect again from the rest. Rows are sorted by how far the estimate moves; the dashed line marks the estimate with all ", units, ". ",
-          "Below each change, SE gives it in standard errors of the estimate with all ", units, " (on the fitting scale), which shows how large it is next to the uncertainty of that estimate."),
-          if (!is.null(bound)) "The shaded band is your smallest effect size of interest." else ""),
-        tags$p(HTML(paste0("Without a refit, the variances between and within studies are held at their estimates from all studies, and the average and its interval are recomputed exactly for the remaining ", units, " (weighted least squares with those variances). ",
-          "A full refit also re-estimates these variances, and with them the prediction interval. With many ", units, " the two usually agree closely on the average; with few, a refit can move the estimate and its interval further, so quick refits run automatically."))),
-        tags$p(paste0("Marks: the ", ci, " now includes (or excludes) ", null, ", when that interval for the full selection excludes (or includes) it; and, with a smallest effect size of interest, the estimate itself moves across that bound. These are descriptive checks of single ", units, ", not tests. Without a refit, a mark for an interval that ends close to ", null, " can differ from what a refit would show."))))
+        tags$p(paste0("Each row drops one ", unit, " and all of its effects, sorted by shift size; the dashed line marks the full estimate and SE gives the shift in standard errors of that estimate (on the fitting scale). Without a refit, variance components stay fixed at full-sample values (weighted least squares); a full refit re-estimates them and updates the prediction interval. Flags mark single omissions where the ", ci, " crosses ", null, " or the estimate crosses your equivalence bound."))))
   })
   output$loo_csv <- downloadHandler(filename = function() download_name(if (identical(loo_result()$unit, "source")) "leave-one-source-out.csv" else "leave-one-study-out.csv"), content = function(file) {
     result <- loo_result()
@@ -2587,8 +2662,8 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
       # An app built for one effect per study fits a model that treats effects as independent.
       if (any(models_to_run$code %in% metaUI_code_random & (models_to_run$aggregated %in% FALSE)) && anyDuplicated(df$metaUI__study_id)) {
         study <- df$metaUI__study_id[anyDuplicated(df$metaUI__study_id)]
-        stop("This app was built for one effect per study, and its random-effects model treats effects as independent, but study \"", study,
-          "\" has several. Keep one effect per study (one selected or combined effect), or rebuild the app with generate_shiny() to use models for dependent effects. Change study IDs only where they were entered in error: effects from the same study are not independent.", call. = FALSE)
+        stop("This app assumes one effect per study, but study \"", study,
+          "\" has multiple. In this app, each study ID must identify an independent sample; keep one effect per study or rebuild the app for dependent effects.", call. = FALSE)
       }
       new_levels <- list()
       
@@ -2766,15 +2841,15 @@ output$`summary_metaUI__filter_Collectivism_plot` <- renderPlot({
     if (state_values$ever_analyzed || !is.null(state_values$uploaded_data)) return()
     restored <- tryCatch(metaUI_parse_selection(query, metaUI_dataset_key, metaUI__df, filters), error = function(e) e)
     if (inherits(restored, "error")) {
-      state_values$link_notice <- "This link is incomplete or damaged, so its selection could not be restored. The results show every effect; set the filters yourself or ask for a new link."
+      state_values$link_notice <- "This link could not be restored, so all effects are shown."
       state_values$link_failed <- TRUE
       return()
     }
     if (is.null(restored)) return()
     updateNumericInput(session, "sesoi", value = if (is.null(restored$sesoi)) NA_real_ else restored$sesoi)
     restore_filters(restored$filters, metaUI__df, "link")
-    state_values$link_notice <- if (isTRUE(restored$stale)) paste0("The data have been updated since this link was made. Its selection was applied as far as it still fits",
-      if (length(restored$adjusted)) paste0(" (", paste(restored$adjusted, collapse = "; "), ")") else "", ", so results can differ from those first shared.")
+    state_values$link_notice <- if (isTRUE(restored$stale)) paste0("The dataset has changed since this link was created; the selection was partially adjusted",
+      if (length(restored$adjusted)) paste0(" (", paste(restored$adjusted, collapse = "; "), ")") else "", ".")
       else "Selection restored from link."
     state_values$link_stale <- isTRUE(restored$stale)
     })

@@ -630,6 +630,8 @@ body table.dataTable thead th:last-child { padding-right: 14px !important; }
 .metaui-methods h4 { margin: 14px 0 4px; }
 .metaui-methods .metaui-note { max-width: none; }
 .metaui-methods .metaui-spec { display: block; margin-top: 2px; font-size: .8125rem; color: var(--metaui-slate); }
+.metaui-methods .metaui-model-code { margin: 4px 0 0; font-size: .8125rem; }
+.metaui-methods .metaui-model-code pre { margin: 6px 0 0; padding: 8px 10px; font-size: .8125rem; overflow-x: auto; max-height: 220px; background: var(--metaui-surface); border: 1px solid var(--metaui-rule); border-radius: var(--metaui-radius); color: var(--metaui-ink); }
 .metaui-zstats { margin-top: 10px; }
 .metaui-notes b { font-weight: 600; }
 
@@ -894,7 +896,8 @@ table.metaui-forest tr.metaui-found > td:first-child { box-shadow: inset 3px 0 0
 .metaui-loo .metaui-loo-se { color: var(--metaui-slate); }
 @media (max-width: 767px) { .metaui-loo .metaui-loo-se { display: inline; margin-left: .35em; } }
 /* Action bar sits cleanly above (and collapse below when expanded) the leave-one-out table. */
-@media (min-width: 1000px) { .metaui-export-actions.metaui-loo-actions { justify-content: flex-start; margin-top: 4px; margin-bottom: 10px; } }
+/* Actions that act on the content above them sit under it, at its left edge. */
+@media (min-width: 1000px) { .metaui-export-actions.metaui-loo-actions, .metaui-export-actions.metaui-inline-actions { justify-content: flex-start; margin-top: 4px; margin-bottom: 10px; } }
 
 /* Author notes: only metaUI::preview_app() renders them. A colour of their own keeps them apart from the app. */
 :root { --metaui-author: #5b3fa0; --metaui-author-bg: #f4f0fb; --metaui-author-ink: #231b33; }
