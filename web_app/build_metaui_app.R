@@ -71,7 +71,7 @@ shiny_data <- prepare_data(my_data, article_label = "citation", study_label = "s
   primary_justification = "Correlations corrected for attenuation due to measurement unreliability, as in the paper's main analyses.",
   alternatives = list("Uncorrected r" = list(es_field = "r_rep", variance = "var_rep", es_type = "COR", variance_scale = "r",
     justification = paste("The correlations as reported, without the paper's correction for unreliability,",
-      "with the usual sampling variance (1\u00a0\u2212\u00a0r\u00b2)\u00a0/\u00a0(n\u00a0\u2212\u00a02)."))))
+      "with sampling variance (1\u00a0\u2212\u00a0r\u00b2)\u00a0/\u00a0(n\u00a0\u2212\u00a02), as in the paper."))))
 
 # metaUI's default multilevel model is the paper's main analysis (SM2 - Analysis/2_main_meta.Rmd): metafor::rma.mv
 # with REML, random effects for studies and effects within studies, sampling errors within a study correlated
