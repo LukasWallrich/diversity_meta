@@ -52,7 +52,7 @@ metaUI_models_code <- function(models) {
     "# are in labels_and_options.R. Define helper functions above models_to_run; metaui_model() is",
     "# defined in analysis.R.",
     "",
-    "models_to_run <- dplyr::bind_rows(",
+    "models_to_run <- rbind(",
     paste(calls, collapse = ",\n\n"),
     ")"), collapse = "\n")
 }
@@ -98,25 +98,60 @@ metaUI_code_closure <- function(roots, defs, exclude = character()) {
   defs[names(defs) %in% included]
 }
 
-# Packages named in code (pkg::f or library(pkg)); comments are ignored. With
-# skip_quoted, so is code inside quote(): metaUI's own code quotes the default
-# estimators as data. Author code may evaluate quoted code, so it keeps them.
+# Packages named in code (pkg::f, pkg:::f, library(pkg), require(pkg), requireNamespace("pkg"));
+# comments and string literals are ignored. With skip_quoted, so is code inside quote(): metaUI's
+# own code quotes the default estimators as data. Author code may evaluate quoted code, so it keeps them.
 metaUI_code_packages <- function(code, skip_quoted = FALSE) {
-  used <- unlist(lapply(code, function(x) {
-    tokens <- utils::getParseData(parse(text = x, keep.source = TRUE))
-    if (skip_quoted) {
-      # The call expression of each quote(): grandparent of its function-name token.
-      quoted <- tokens$parent[match(tokens$parent[tokens$token == "SYMBOL_FUNCTION_CALL" & tokens$text == "quote"], tokens$id)]
-      inside <- tokens$id %in% quoted
-      repeat { more <- inside | tokens$parent %in% tokens$id[inside]; if (identical(more, inside)) break; inside <- more }
-      tokens <- tokens[!inside, ]
+  code <- code[!is.na(code) & nzchar(code)]
+  if (!length(code)) return(character())
+  collect <- function(expr) {
+    if (is.call(expr) && skip_quoted) {
+      fun <- expr[[1L]]
+      is_base_quote <- identical(fun, as.name("quote")) ||
+        (is.call(fun) && is.symbol(fun[[1L]]) && as.character(fun[[1L]]) %in% c("::", ":::") &&
+         length(fun) >= 3L && is.symbol(fun[[2L]]) && identical(as.character(fun[[2L]]), "base") &&
+         is.symbol(fun[[3L]]) && identical(as.character(fun[[3L]]), "quote"))
+      if (is_base_quote) return(character())
     }
-    calls <- which(tokens$token == "SYMBOL_FUNCTION_CALL" & tokens$text %in% c("library", "require"))
-    attached <- vapply(calls, function(i) {
-      after <- tokens[tokens$line1 == tokens$line1[i] & tokens$col1 > tokens$col2[i] & tokens$token %in% c("SYMBOL", "STR_CONST"), ]
-      if (nrow(after)) gsub("[\"']", "", after$text[1]) else ""
-    }, character(1))
-    c(tokens$text[tokens$token == "SYMBOL_PACKAGE"], attached)
+    found <- character()
+    if (is.call(expr)) {
+      fun <- expr[[1L]]
+      if (is.symbol(fun) && as.character(fun) %in% c("::", ":::") && length(expr) >= 2L) {
+        ns <- expr[[2L]]
+        if ((is.symbol(ns) || is.character(ns)) && length(as.character(ns)) == 1L)
+          found <- c(found, as.character(ns))
+      }
+      call_name <- if (is.symbol(fun)) as.character(fun)
+        else if (is.call(fun) && is.symbol(fun[[1L]]) && as.character(fun[[1L]]) %in% c("::", ":::") &&
+                 length(fun) >= 3L && is.symbol(fun[[3L]])) as.character(fun[[3L]]) else ""
+      if (call_name %in% c("library", "require", "requireNamespace")) {
+        matched <- tryCatch(match.call(get(call_name, envir = baseenv()), expr), error = function(e) NULL)
+        if (!is.null(matched)) {
+          args <- as.list(matched)[-1L]
+          if ("package" %in% names(args) && !identical(args[["package"]], quote(expr = ))) {
+            arg_pkg <- args[["package"]]
+            char_only <- "character.only" %in% names(args) &&
+              !identical(args[["character.only"]], quote(expr = )) && isTRUE(args[["character.only"]])
+            if (call_name == "requireNamespace") {
+              if (is.character(arg_pkg) && length(arg_pkg) == 1L) found <- c(found, arg_pkg)
+            } else if (char_only) {
+              if (is.character(arg_pkg) && length(arg_pkg) == 1L) found <- c(found, arg_pkg)
+            } else if ((is.symbol(arg_pkg) || is.character(arg_pkg)) && length(as.character(arg_pkg)) == 1L) {
+              found <- c(found, as.character(arg_pkg))
+            }
+          }
+        }
+      }
+    }
+    if (!is.call(expr) && !is.expression(expr) && !is.pairlist(expr)) return(found)
+    for (i in seq_along(expr)) {
+      if (!identical(expr[[i]], quote(expr = ))) found <- c(found, collect(expr[[i]]))
+    }
+    found
+  }
+  used <- unlist(lapply(code, function(x) {
+    parsed <- parse(text = x, keep.source = FALSE)
+    collect(parsed)
   }))
   base <- c("base", "stats", "utils", "methods", "graphics", "grDevices", "tools", "parallel", "grid")
   sort(setdiff(unique(used[nzchar(used)]), base))
@@ -139,7 +174,7 @@ metaUI_reproduction_code <- function(format = c("R", "qmd"), applied, filters, s
   models_text <- if (file.exists(models_file)) paste(readLines(models_file, warn = FALSE), collapse = "\n") else ""
   unchanged <- nzchar(models_text) && isTRUE(tryCatch({
     check <- new.env(parent = env)
-    eval(parse(text = models_text), check)
+    eval(parse(text = models_text, keep.source = TRUE), check)
     identical(check$models_to_run, models)
   }, error = function(e) FALSE))
   models_note <- if (unchanged) "Copied unchanged from the app's models.R." else
@@ -163,6 +198,13 @@ metaUI_reproduction_code <- function(format = c("R", "qmd"), applied, filters, s
   helper_files <- unique(vapply(helpers, function(x) x$file, character(1)))
   pcurve_note <- if ("pcurve" %in% names(helpers))
     " pcurve() is adapted from dmetar (Mathias Harrer, 2020, MIT licence; see COPYRIGHTS in the app folder)." else ""
+  # Estimators that metaUI computes itself, and the package version each was checked against.
+  reference_notes <- c(
+    metaUI_weightfunct_fit = paste0(" metaUI_weightfunct_fit() fits the Hedges-Vevea selection model as weightr::weightfunct() does",
+      " (adapted from weightr 2.0.2 by Kathleen M. Coburn and Jack L. Vevea, GPL-2 | GPL-3; modified for metaUI on 10 December 2026 and distributed under GPL-3; see https://www.gnu.org/licenses/gpl-3.0.txt), so weightr is not needed for this fit;",
+      " unlike weightr, it stops when an optimisation fails, a Hessian is not positive definite or a selection weight reaches its bound."),
+    metaUI_egger = " metaUI_egger() computes Egger's regression test as metafor::regtest(model = \"lm\") does (checked against metafor 5.2.1).")
+  pcurve_note <- paste0(pcurve_note, paste(reference_notes[intersect(names(reference_notes), names(helpers))], collapse = ""))
 
   upload <- settings$upload
   custom <- setdiff(models$name, c(settings$known_models, models$name[grepl("^metaUI_bayesian_fit\\(", models$code)]))
@@ -186,9 +228,12 @@ metaUI_reproduction_code <- function(format = c("R", "qmd"), applied, filters, s
       "Other package versions can also change results. The last section compares every row with the values the app reported."))
 
   versions_placeholder <- "<<versions>>"
+  # Apps with the authors' own models attach dplyr, which their models.R may use; apps with
+  # metaUI's models need no tidyverse package.
+  attach_dplyr <- !isFALSE(settings$attach_dplyr)
   packages <- section("Packages",
-    paste0("The versions are those the app used when it produced these results (", R.version.string, "). ",
-      "The app attaches dplyr, which models.R may use."),
+    paste0("The versions are those the app used when it produced these results (", R.version.string, ").",
+      if (attach_dplyr) " The app attaches dplyr, which models.R may use."),
     c(versions_placeholder,
       "missing <- names(app_versions)[!vapply(names(app_versions), requireNamespace, logical(1), quietly = TRUE)]",
       "if (length(missing)) stop(\"Install the missing packages first: install.packages(c(\", paste0('\"', missing, '\"', collapse = \", \"), \"))\")",
@@ -197,7 +242,7 @@ metaUI_reproduction_code <- function(format = c("R", "qmd"), applied, filters, s
       "  message(\"Installed package versions differ from the app's:\")",
       "  print(data.frame(app = app_versions, installed = installed)[installed != app_versions, ])",
       "}",
-      "suppressPackageStartupMessages(library(dplyr))",
+      if (attach_dplyr) "suppressPackageStartupMessages(library(dplyr))",
       if (format == "qmd") "options(width = 160)  # keep result tables on one line in the rendered page"), "packages")
 
   helper_section <- section("Fitting functions",
@@ -390,19 +435,37 @@ metaUI_reproduction_code <- function(format = c("R", "qmd"), applied, filters, s
   sections[[1]]$code <- unlist(lapply(sections[[1]]$code, function(x) if (identical(x, versions_placeholder)) c(version_code, groundhog_code) else x))
   title <- paste0("Reproduce a metaUI selection: ", gsub("[\r\n]+", " ", settings$dataset_name))
 
+  gpl3_lines <- if ("metaUI_weightfunct_fit" %in% names(helpers)) {
+    is_gpl3 <- function(x) length(x) > 0L && any(grepl("GNU GENERAL PUBLIC LICENSE", utils::head(x, 5L), fixed = TRUE)) &&
+      any(grepl("Version 3", utils::head(x, 5L), fixed = TRUE))
+    lic_path <- file.path(app_dir, "LICENSE")
+    lines <- if (file.exists(lic_path)) readLines(lic_path, warn = FALSE) else character()
+    if (!is_gpl3(lines)) {
+      r_gpl3 <- file.path(R.home("share"), "licenses", "GPL-3")
+      lines <- if (file.exists(r_gpl3)) readLines(r_gpl3, warn = FALSE) else character()
+    }
+    lines
+  } else character()
+
   if (format == "R") {
     comment <- function(text) unlist(lapply(text, function(x) c(strwrap(x, width = 78, prefix = "# "), "#")))
-    out <- c(paste("#", title), "#", comment(intro), "# Licence: the fitting functions are metaUI code (GPL-3-or-later); models.R is the authors' code.", "")
+    out <- c(paste("#", title), "#", comment(intro), "# Licence: the fitting functions are metaUI code (GPL-3; see LICENSE and COPYRIGHTS in the app folder, and https://www.gnu.org/licenses/gpl-3.0.txt); models.R is the authors' code.", "")
     for (s in sections) out <- c(out, paste0("# ", s$title, " ", strrep("-", max(4L, 74L - nchar(s$title)))),
       if (length(s$text)) utils::head(comment(s$text), -1L), s$code, "")
+    if (length(gpl3_lines))
+      out <- c(out, "# Licence (GNU GPL v3) -------------------------------------------------------", paste0("# ", gpl3_lines), "")
   } else {
     out <- c("---", paste0("title: ", jsonlite::toJSON(title, auto_unbox = TRUE)),
       paste0("date: ", jsonlite::toJSON(settings$exported, auto_unbox = TRUE)),
       "format:", "  html:", "    embed-resources: true", "    toc: true", "execute:", "  echo: true", "---", "",
-      paste0(intro, "\n"), "Licence: the fitting functions are metaUI code (GPL-3-or-later); models.R is the authors' code.", "")
+      paste0(intro, "\n"), "Licence: the fitting functions are metaUI code (GPL-3; see LICENSE and COPYRIGHTS in the app folder, and https://www.gnu.org/licenses/gpl-3.0.txt); models.R is the authors' code.", "")
     for (s in sections) out <- c(out, paste("##", s$title), "", paste0(s$text, "\n"),
       paste0("```{r ", s$label, "}"), if (identical(s$label, "functions")) c("#| code-fold: true", "#| code-summary: \"Show the fitting functions\""),
       s$code, "```", "")
+    if (length(gpl3_lines))
+      out <- c(out, "## Licence (GNU GPL v3)", "",
+        "<details><summary>Show the GNU General Public License v3</summary>", "",
+        "```text", gpl3_lines, "```", "", "</details>", "")
   }
   paste(out, collapse = "\n")
 }

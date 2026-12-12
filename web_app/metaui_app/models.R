@@ -6,7 +6,7 @@
 # are in labels_and_options.R. Define helper functions above models_to_run; metaui_model() is
 # defined in analysis.R.
 
-models_to_run <- dplyr::bind_rows(
+models_to_run <- rbind(
   metaui_model("Random-Effects Multilevel Model",
     fit = metaUI_multilevel_fit(df),
     es = mod$b, LCL = mod$ci.lb, UCL = mod$ci.ub, k = mod$k,
@@ -27,31 +27,21 @@ models_to_run <- dplyr::bind_rows(
     UCL90 = predict(mod, level = 90)$ci.ub),
 
   metaui_model("P-uniform star", aggregated = TRUE,
-    fit = puniform::puni_star(
-      yi = df$metaUI__effect_size,
-      vi = df$metaUI__variance,
-      alpha = 0.05,
-      side = "right",
-      method = "ML",
-      boot = FALSE
-    ),
+    fit = metaUI_puni_star_fit(df),
     es = mod$est, LCL = mod$ci.lb, UCL = mod$ci.ub, k = mod$k,
     LCL90 = metaUI_puni_star_interval(mod, df)[1],
     UCL90 = metaUI_puni_star_interval(mod, df)[2]),
 
   metaui_model("Hedges-Vevea Selection Model", aggregated = TRUE,
-    fit = weightr::weightfunct(
+    fit = metaUI_weightfunct_fit(
       df$metaUI__effect_size,
       df$metaUI__variance,
       steps = c(0.025, 1),
       fe = FALSE
     ),
-    es = as.numeric(mod$output_adj$par[2]), LCL = mod$ci.lb_adj[2],
-    UCL = mod$ci.ub_adj[2], k = mod$k,
-    LCL90 = mod$output_adj$par[2] -
-      qnorm(0.95) * (mod$ci.ub_adj[2] - mod$ci.lb_adj[2])/(2 * qnorm(0.975)),
-    UCL90 = mod$output_adj$par[2] +
-      qnorm(0.95) * (mod$ci.ub_adj[2] - mod$ci.lb_adj[2])/(2 * qnorm(0.975))),
+    es = mod$est, LCL = mod$ci.lb, UCL = mod$ci.ub, k = mod$k,
+    LCL90 = mod$est - qnorm(0.95) * mod$se,
+    UCL90 = mod$est + qnorm(0.95) * mod$se),
 
   metaui_model("Precision Effect Test", aggregated = TRUE,
     fit = lm(
