@@ -1,4 +1,4 @@
-# Builds shiny_code/references.rds, which links each source in the app dataset
+# Builds web_app/references.rds, which links each source in the app dataset
 # (metaUI__article_label) to its entry in refs_included.bib, so that the app can
 # offer a reference list for the currently filtered studies.
 #
@@ -366,7 +366,7 @@ references$reference[errata] <- paste0(references$reference[errata],
 # Some identifiers stored as DOIs are not DOIs (e.g., CNKI codes) and would not resolve
 references$link[grepl("doi\\.org/", references$link) & !grepl("doi\\.org/10\\.[0-9]{4,9}/", references$link)] <- NA
 
-saveRDS(references, "web_app/shiny_code/references.rds")
+saveRDS(references, "web_app/references.rds")
 
 # Non-exact matches for checking by eye
 sources %>%
