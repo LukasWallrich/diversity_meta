@@ -1,5 +1,5 @@
-# Builds web_app/references.rds, which links each source in the app dataset
-# (metaUI__article_label) to its entry in refs_included.bib, so that the app can
+# Builds web_app/references.rds, which links each source in the analysis dataset
+# (id, the app's metaUI__article_label) to its entry in refs_included.bib, so that the app can
 # offer a reference list for the currently filtered studies.
 #
 # Run from the repository root: Rscript web_app/build_references.R
@@ -121,10 +121,11 @@ bd$variants <- lapply(bd$title, title_variants)
 
 # Sources -----------------------------------------------------------------------
 
-dataset <- readRDS("web_app/shiny_code/dataset.rds")
+dataset <- readRDS("SM2 - Analysis/data/full_dataset.rds")
 
+# Source IDs become metaUI__article_label in the app
 sources <- dataset %>%
-  distinct(label = metaUI__article_label, .keep_all = TRUE) %>%
+  distinct(label = id, .keep_all = TRUE) %>%
   transmute(label, author_year, title, year = as.character(year)) %>%
   mutate(ids = strsplit(label, "; ", fixed = TRUE))
 
